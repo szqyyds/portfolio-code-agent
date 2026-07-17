@@ -256,7 +256,8 @@ def write_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     overwrite = bool(arguments.get("overwrite", False))
     if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
         raise ToolError("Content is too large to write")
-    if path.exists() and not overwrite:
+    existed_before = path.exists()
+    if existed_before and not overwrite:
         raise ToolError("File already exists; set overwrite=true and approve the write")
     request = WriteRequest(path=path, content=content, overwrite=overwrite)
     if not context.approval_policy.approve_write(request):
@@ -266,7 +267,7 @@ def write_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     return {
         "path": _display_path(context.workspace_root, path),
         "bytes_written": len(content.encode("utf-8")),
-        "overwritten": path.exists() and overwrite,
+        "overwritten": existed_before and overwrite,
     }
 
 

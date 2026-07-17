@@ -5,8 +5,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
+
+from .errors import ModelError, TransientModelError
 
 
 @dataclass
@@ -121,11 +124,17 @@ class DeepSeekChatClient:
         transport: Optional[DeepSeekTransport] = None,
         base_url: str = "https://api.deepseek.com",
         timeout: float = 60.0,
+        max_retries: int = 2,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.model = model
         self.api_key = api_key or os.environ.get("DEEPSEEK_API_KEY")
         self.base_url = base_url
         self.timeout = timeout
+        if max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
+        self.max_retries = max_retries
+        self._sleep = sleep_fn
         self._transport = transport or _post_json
         self._messages: List[Dict[str, Any]] = []
 
@@ -145,8 +154,22 @@ class DeepSeekChatClient:
             "Authorization": "Bearer {0}".format(self.api_key),
             "Content-Type": "application/json",
         }
-        response = self._transport(url, headers, payload, self.timeout)
-        result, assistant_message = _parse_chat_completion_response(response)
+        response = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = self._transport(url, headers, payload, self.timeout)
+                break
+            except TransientModelError:
+                if attempt >= self.max_retries:
+                    raise
+                self._sleep(0.25 * (2 ** attempt))
+        if response is None:
+            raise ModelError("DeepSeek API returned no response")
+
+        try:
+            result, assistant_message = _parse_chat_completion_response(response)
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise ModelError("DeepSeek API returned an invalid completion: {0}".format(exc))
         self._messages.append(assistant_message)
         return result
 
@@ -223,10 +246,14 @@ def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any], timeo
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError("DeepSeek API request failed ({0}): {1}".format(exc.code, detail[:500]))
+        error_type = TransientModelError if exc.code in {408, 429} or exc.code >= 500 else ModelError
+        raise error_type("DeepSeek API request failed ({0}): {1}".format(exc.code, detail[:500]))
     except urllib.error.URLError as exc:
-        raise RuntimeError("DeepSeek API request failed: {0}".format(exc.reason))
-    return json.loads(raw)
+        raise TransientModelError("DeepSeek API request failed: {0}".format(exc.reason))
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ModelError("DeepSeek API returned invalid JSON: {0}".format(exc))
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:

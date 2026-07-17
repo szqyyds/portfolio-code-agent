@@ -1,3 +1,6 @@
+import pytest
+
+from portfolio_agent.errors import ModelError, TransientModelError
 from portfolio_agent.model_client import DeepSeekChatClient, ModelRequest
 from portfolio_agent.tools import build_default_registry
 
@@ -42,6 +45,50 @@ def make_tool_call_response():
 
 def make_final_response():
     return {"choices": [{"message": {"content": "Read complete", "tool_calls": None}}]}
+
+
+class RetryTransport:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, url, headers, payload, timeout):
+        self.calls += 1
+        if self.calls == 1:
+            raise TransientModelError("temporary network failure")
+        return make_final_response()
+
+
+def test_deepseek_client_retries_transient_failure_once() -> None:
+    transport = RetryTransport()
+    sleeps = []
+    client = DeepSeekChatClient(
+        model="deepseek-v4-flash",
+        api_key="test-key",
+        transport=transport,
+        max_retries=2,
+        sleep_fn=sleeps.append,
+    )
+
+    result = client.respond(ModelRequest(input_items=[{"role": "user", "content": "hi"}], tools=[]))
+
+    assert result.text == "Read complete"
+    assert transport.calls == 2
+    assert sleeps == [0.25]
+
+
+def test_deepseek_client_does_not_retry_permanent_failure() -> None:
+    def fail(url, headers, payload, timeout):
+        raise ModelError("invalid request")
+
+    client = DeepSeekChatClient(
+        model="deepseek-v4-flash",
+        api_key="test-key",
+        transport=fail,
+        sleep_fn=lambda _: None,
+    )
+
+    with pytest.raises(ModelError, match="invalid request"):
+        client.respond(ModelRequest(input_items=[{"role": "user", "content": "hi"}], tools=[]))
 
 
 def test_deepseek_client_uses_chat_completions_tool_schema() -> None:

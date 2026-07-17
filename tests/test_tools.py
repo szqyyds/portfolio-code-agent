@@ -109,6 +109,18 @@ def test_write_file_creates_text_inside_workspace(tmp_path: Path) -> None:
     assert (tmp_path / "docs" / "out.txt").read_text(encoding="utf-8") == "hello"
 
 
+def test_write_file_reports_new_file_as_not_overwritten(tmp_path: Path) -> None:
+    registry = build_default_registry()
+
+    result = registry.execute(
+        "write_file",
+        {"path": "new.txt", "content": "hello", "overwrite": True},
+        make_context(tmp_path, allow_write=True),
+    )
+
+    assert result["overwritten"] is False
+
+
 def test_patch_file_requires_allow_write(tmp_path: Path) -> None:
     (tmp_path / "note.txt").write_text("hello old world\n", encoding="utf-8")
     registry = build_default_registry()
