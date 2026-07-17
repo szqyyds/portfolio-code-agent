@@ -31,6 +31,8 @@ class ExecutionContext:
     workspace_root: Path
     allow_write: bool
     approval_policy: ApprovalPolicy
+    write_guard: Optional[Callable[[Path], None]] = None
+    write_observer: Optional[Callable[[Path], None]] = None
 
 
 @dataclass
@@ -54,6 +56,9 @@ class Tool:
 class ToolRegistry:
     def __init__(self, tools: Iterable[Tool]) -> None:
         self._tools = {tool.name: tool for tool in tools}
+
+    def with_tools(self, tools: Iterable[Tool]) -> "ToolRegistry":
+        return ToolRegistry(list(self._tools.values()) + list(tools))
 
     def tool_schemas(self, include_write: bool = False) -> List[Dict[str, Any]]:
         return [
@@ -259,11 +264,15 @@ def write_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     existed_before = path.exists()
     if existed_before and not overwrite:
         raise ToolError("File already exists; set overwrite=true and approve the write")
+    if context.write_guard:
+        context.write_guard(path)
     request = WriteRequest(path=path, content=content, overwrite=overwrite)
     if not context.approval_policy.approve_write(request):
         raise ToolError("write_file rejected by user")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+    if context.write_observer:
+        context.write_observer(path)
     return {
         "path": _display_path(context.workspace_root, path),
         "bytes_written": len(content.encode("utf-8")),
@@ -294,10 +303,14 @@ def patch_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     patched = content.replace(old_text, new_text, 1)
     if len(patched.encode("utf-8")) > MAX_WRITE_BYTES:
         raise ToolError("Patched content is too large to write")
+    if context.write_guard:
+        context.write_guard(path)
     request = WriteRequest(path=path, content=patched, overwrite=True)
     if not context.approval_policy.approve_write(request):
         raise ToolError("patch_file rejected by user")
     path.write_text(patched, encoding="utf-8")
+    if context.write_observer:
+        context.write_observer(path)
     return {
         "path": _display_path(context.workspace_root, path),
         "replacements": 1,
