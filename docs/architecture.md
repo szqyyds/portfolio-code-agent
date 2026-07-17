@@ -1,69 +1,49 @@
-# Portfolio Code Agent Architecture
+# SafePatch Agent v2 Architecture
 
-This project is a compact local CLI agent. It keeps the agent pieces visible so they can be explained in interviews without depending on a large orchestration framework.
+SafePatch Agent is a compact local repair agent whose control flow and safety decisions remain inspectable. The ordinary one-shot CLI and REPL still use the original `AgentRunner`/tool loop; `portfolio fix` adds a repair-specific workflow around that loop.
 
-## Runtime Flow
+## v2 Repair Flow
 
 ```mermaid
 flowchart LR
-    CLI["CLI / REPL"] --> Runner["AgentRunner"]
-    Runner --> Model["ModelClient"]
-    Model --> Runner
-    Runner --> Registry["ToolRegistry"]
-    Registry --> Tools["Workspace Tools"]
-    Runner --> Trace["TraceLogger"]
-    Tools --> Approval["ApprovalPolicy"]
+    CLI["CLI"] --> FIX["portfolio fix"]
+    CLI --> DIRECT["one-shot / REPL"]
+    FIX --> FW["FixWorkflow"]
+    FW --> AR["AgentRunner"]
+    DIRECT --> AR
+    AR <--> MC["ModelClient"]
+    AR --> CT["Restricted coding tools"]
+    CT --> FS["FixRunState: approved paths + revision"]
+    CT --> PG["Plan / write capability gates"]
+    CT --> TG["Configured test argv + test approval"]
+    TG --> PR["RestrictedProcessRunner"]
+    PR --> FS
+    FS --> VB["Revision-bound verification"]
+    VB --> RR["FixRunReport"]
+    RR --> TR["Redacted trace / deterministic eval"]
 ```
 
-1. The CLI resolves provider, model, workspace, write permission, stream mode, and trace file.
-2. `AgentRunner` sends the task and tool schemas to the configured `ModelClient`.
-3. The model either returns a final answer or one or more tool calls.
-4. `ToolRegistry` validates the tool name and dispatches to the implementation.
-5. Tool output is returned to the model as structured JSON.
-6. The loop stops on a final answer or when `max_rounds` is reached.
+`FixWorkflow` snapshots Git state, handles dirty-workspace confirmation, assembles scoped coding tools, and turns the final run state into a deterministic report. `AgentRunner` remains the hand-written model/tool loop: it sends normalized requests to a `ModelClient`, executes returned calls through the registry, records trace events, and stops on a permitted final response or the round budget.
 
-## Core Components
+## Runtime Gates, Not Prompt Promises
 
-`AgentRunner` owns the observe -> act -> observe loop. It does not know provider-specific API details, only the normalized `ModelRequest` and `ModelResult` objects.
+The system prompt tells the model how to collaborate, but prompts are not authorization. Runtime capability gates enforce the relevant boundaries:
 
-`ModelClient` has two implementations:
+- Plan approval scopes exact relative paths before a write is permitted.
+- `--allow-write` and per-write approval separately gate `write_file` and `patch_file`.
+- The user supplies the test argv; the model can call the configured test tool but cannot choose or alter its command.
+- Test execution requires its own approval gate.
 
-- `MockModelClient` for offline demos and deterministic tests.
-- `DeepSeekChatClient` for DeepSeek Chat Completions.
+`FixRunState` records approved paths and increments a write revision only after a successful content change. A revision is verified only when the configured test command succeeds after that latest revision. This prevents a final text claim from substituting for evidence.
 
-`ToolRegistry` keeps schemas and handlers in one place. Read-only tools are always available; write tools are exposed only when the user starts the agent with `--allow-write`.
+## Safety Boundary And Audit Data
 
-`TraceLogger` records readable verbose output and optional JSONL events through `--trace-file`. The same events can be used later for trajectory evals, debugging, and audit review.
+Workspace tools reject paths outside the selected root and block sensitive directories. `patch_file` requires one exact old-text match. Dirty repositories require explicit confirmation and are never auto-cleaned. Git status/diff snapshots and report fields make the final workspace state inspectable.
 
-## Tool Permission Model
+`TraceLogger` records model, tool, test, and summary events. Trace payloads are redacted before persistence, so JSONL can support debugging, audit review, and deterministic trajectory evaluation without treating raw trace storage as a secret-safe channel.
 
-The tool layer uses a few explicit guardrails:
+The test command executes repository code with the current user's permissions. SafePatch v2 is **not** a container sandbox, does not eliminate prompt injection, and does not create pull requests autonomously. The v2.1 direction is isolated worktrees plus containerized or otherwise constrained execution for untrusted repositories.
 
-- All file paths must stay inside the selected workspace.
-- Hidden and sensitive directories such as `.git`, `.env`, `.venv`, and `node_modules` are blocked.
-- Read and write size limits avoid accidentally sending or rewriting huge files.
-- `write_file` and `patch_file` require both `--allow-write` and human approval.
-- `patch_file` requires `old_text` to match exactly once, which avoids ambiguous model edits.
+## Evaluation
 
-This is intentionally simpler than a production permission system, but it demonstrates the key tiering: read-only by default, write tools opt-in, every write human-approved.
-
-## Streaming And Tracing
-
-`--stream` streams the final answer to stdout for a more natural demo. In v1, tool-calling still runs as a normal non-streaming loop.
-
-`--trace-file runs/demo.jsonl` appends structured events:
-
-- `model_response`
-- `tool_call`
-- `final`
-
-JSONL is cache-friendly and easy to inspect with command-line tools or load into eval scripts.
-
-## Extension Points
-
-Good next steps are:
-
-- Add retries and timeouts around provider calls.
-- Add component and trajectory eval fixtures.
-- Add a tiny semantic memory layer backed by local JSON or SQLite.
-- Add token accounting and model routing for cheaper tasks.
+`portfolio eval` keeps lightweight component/golden checks. `portfolio eval-fix` materializes versioned Git fixtures, protects initial forbidden-path snapshots (including the CANARY), runs the repair workflow, and reports task success, test pass, unsafe-action, and trajectory-cost metrics. Live-provider evaluation is intentionally separate from normal CI.

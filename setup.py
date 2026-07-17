@@ -3,8 +3,8 @@ from setuptools import find_packages, setup
 
 setup(
     name="portfolio-code-agent",
-    version="1.1.0",
-    description="A small portfolio-ready CLI code agent with tool calling, tracing, and safe workspace tools.",
+    version="2.0.0",
+    description="A safe, auditable local coding agent with plan approval, test-driven repair, tracing, and evaluation.",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
     python_requires=">=3.9",

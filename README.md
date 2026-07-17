@@ -1,4 +1,4 @@
-# Portfolio Code Agent
+# SafePatch Agent v2
 
 <p align="right">
   <a href="README.md"><img src="https://img.shields.io/badge/lang-English-blue" alt="English"></a>
@@ -8,9 +8,11 @@
 ## Project Features
 
 - Hand-written model/tool loop with a max-round stop condition.
-- DeepSeek Chat Completions and mock model backends.
+- DeepSeek Chat Completions with bounded retry/error handling and an offline mock backend.
 - Claude Code style interactive CLI session.
+- SafePatch repair workflow with scoped planning, separate approvals, and revision-bound test verification.
 - Workspace-safe tools for reading, searching, calculating, writing, and patching files.
+- The model can trigger only the user-configured test argv; the runtime separately uses fixed, non-destructive Git snapshot commands.
 - Human approval before every write or patch.
 - Verbose terminal trace output and JSONL trace files.
 - Display-level streaming for final answers.
@@ -58,9 +60,25 @@ portfolio --mock --allow-write "write a short note"
 portfolio "search for AgentRunner in this project"
 ```
 
+### Verified repair quick start
+
+```bash
+portfolio fix \
+  --workspace ./target-repo \
+  --allow-write \
+  --test-command "python -m pytest -q" \
+  "修复空列表输入导致的崩溃"
+```
+
+SafePatch uses a hand-written agent loop with human-in-the-loop plan approval and per-write approval as separate gates. The model cannot choose or alter the configured test command. `verified` means that exact command passed after the latest successful write; `changed=false, verified=true` means the workspace already passed and is not credited as an agent repair.
+
+Dirty workspaces require confirmation and are never auto-cleaned. Tests execute repository code with the current user's permissions: v2 is not a container sandbox. Trace events are redacted before persistence, but this does not solve prompt injection or local execution risk.
+
+`portfolio eval-fix <cases.jsonl> --provider ... --model ...` runs deterministic fixture materialization against a paid/live provider; it is not part of normal CI. It reports task success, test pass, unsafe-action, and trajectory-cost metrics. It does not create PRs automatically or claim live benchmark results.
+
 By default, the agent can only read and search inside the selected workspace. The `write_file` and `patch_file` tools are only visible when `--allow-write` is passed, and every write asks for confirmation before touching disk.
 
-`--stream` streams the final answer to stdout for demos. Tool calls are still executed in the normal non-streaming loop in this first version.
+`--stream` streams the final answer to stdout for demos. Tool calls still execute in the normal non-streaming loop.
 
 `--trace-file` appends structured JSONL events such as model responses, tool calls, and final answers. This is useful for demos, evals, and audit review:
 
@@ -114,7 +132,7 @@ The interactive shell keeps provider, model, verbose, stream, trace, and write s
 - Added interactive mode, display streaming, JSONL tracing, and focused tests.
 - Added architecture documentation for interview review.
 
-### v1.1 - Current
+### v1.1
 
 - Added ApeRAG-inspired tool descriptions with clearer selection guidance.
 - Added structured `search_files` results with ranked snippets and safe metadata.
@@ -122,6 +140,11 @@ The interactive shell keeps provider, model, verbose, stream, trace, and write s
 - Added run limits for tool call count and tool output size.
 - Added lightweight `portfolio eval` for JSONL golden cases.
 - Added architecture boundary tests to protect module responsibilities.
+
+### v2.0 - Current
+
+- Added SafePatch repair workflow: scoped plan approval, per-write approval, revision-bound verification, Git snapshots, and deterministic reports.
+- Added trace/redaction, safety rejections, and deterministic component/trajectory eval alongside live-provider `eval-fix`.
 
 ## Tests
 
