@@ -184,6 +184,9 @@ class DeepSeekChatClient:
             if role in {"system", "user", "assistant"}:
                 self._messages.append({"role": role, "content": str(item.get("content", ""))})
                 continue
+            if item.get("type") == "policy_feedback":
+                self._messages.append({"role": "user", "content": str(item.get("content", ""))})
+                continue
             if item.get("type") == "function_call_output":
                 self._messages.append(
                     {
@@ -265,6 +268,8 @@ def _get(value: Any, key: str, default: Any = None) -> Any:
 def _extract_task(input_items: List[Dict[str, Any]]) -> str:
     for item in reversed(input_items):
         if item.get("role") == "user":
+            return str(item.get("content", ""))
+        if item.get("type") == "policy_feedback":
             return str(item.get("content", ""))
     return ""
 

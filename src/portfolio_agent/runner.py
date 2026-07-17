@@ -7,6 +7,7 @@ import json
 import time
 
 from .approval import ApprovalPolicy, StaticApprovalPolicy
+from .completion import AllowCompletionPolicy, CompletionPolicy
 from .errors import AgentError, ToolError
 from .limits import RunLimits, RunUsage
 from .model_client import ModelClient, ModelRequest, ToolCall
@@ -42,6 +43,9 @@ class AgentRunner:
         max_rounds: int = 6,
         runtime_context: Optional[str] = None,
         limits: Optional[RunLimits] = None,
+        execution_context: Optional[ExecutionContext] = None,
+        completion_policy: Optional[CompletionPolicy] = None,
+        system_prompt: Optional[str] = None,
     ) -> None:
         self.model_client = model_client
         self.registry = registry
@@ -52,12 +56,19 @@ class AgentRunner:
         self.max_rounds = max_rounds
         self.runtime_context = runtime_context
         self.limits = limits or RunLimits()
+        self.execution_context = execution_context or ExecutionContext(
+            workspace_root=workspace_root,
+            allow_write=allow_write,
+            approval_policy=self.approval_policy,
+        )
+        self.completion_policy = completion_policy or AllowCompletionPolicy()
+        self.system_prompt = system_prompt or SYSTEM_PROMPT
 
     def run(self, task: str) -> AgentRunResult:
         usage = RunUsage()
-        system_content = SYSTEM_PROMPT
+        system_content = self.system_prompt
         if self.runtime_context:
-            system_content = "{0}\n\nRuntime context:\n{1}".format(SYSTEM_PROMPT, self.runtime_context)
+            system_content = "{0}\n\nRuntime context:\n{1}".format(self.system_prompt, self.runtime_context)
         input_items: List[Dict[str, Any]] = [
             {"role": "system", "content": system_content},
             {"role": "user", "content": task},
@@ -91,6 +102,16 @@ class AgentRunner:
 
             final_text = (response.text or "").strip()
             if final_text:
+                decision = self.completion_policy.evaluate(final_text)
+                if not decision.allow:
+                    self.trace.record(decision.event or "completion_blocked", round=round_number)
+                    input_items = [
+                        {
+                            "type": "policy_feedback",
+                            "content": decision.feedback or "Continue.",
+                        }
+                    ]
+                    continue
                 self.trace.record("final", text=final_text)
                 return AgentRunResult(
                     final_text=final_text,
@@ -105,11 +126,7 @@ class AgentRunner:
     def _execute_tool_call(self, call: ToolCall, round_number: int, usage: RunUsage) -> Dict[str, Any]:
         self.limits.check_tool_call_allowed(usage)
         usage.record_tool_call()
-        context = ExecutionContext(
-            workspace_root=self.workspace_root,
-            allow_write=self.allow_write,
-            approval_policy=self.approval_policy,
-        )
+        context = self.execution_context
         started_at = time.perf_counter()
         try:
             result = self.registry.execute(call.name, call.arguments, context)

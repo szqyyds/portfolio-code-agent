@@ -1,7 +1,7 @@
 import pytest
 
 from portfolio_agent.errors import ModelError, TransientModelError
-from portfolio_agent.model_client import DeepSeekChatClient, ModelRequest
+from portfolio_agent.model_client import DeepSeekChatClient, MockModelClient, ModelRequest
 from portfolio_agent.tools import build_default_registry
 
 
@@ -148,3 +148,36 @@ def test_deepseek_client_returns_tool_output_to_chat_history() -> None:
     messages = fake_transport.requests[1]["payload"]["messages"]
     assert messages[-1] == {"role": "tool", "tool_call_id": "call_1", "content": '{"ok": true}'}
     assert second.text == "Read complete"
+
+
+def test_deepseek_client_maps_policy_feedback_without_resetting_history() -> None:
+    fake_transport = FakeDeepSeekTransport([make_final_response(), make_final_response()])
+    client = DeepSeekChatClient(model="deepseek-v4-flash", api_key="test-key", transport=fake_transport)
+    client.respond(ModelRequest(input_items=[{"role": "system", "content": "system"}], tools=[]))
+
+    client.respond(
+        ModelRequest(
+            input_items=[{"type": "policy_feedback", "content": "run tests first"}],
+            tools=[],
+        )
+    )
+
+    messages = fake_transport.requests[1]["payload"]["messages"]
+    assert messages == [
+        {"role": "system", "content": "system"},
+        {"role": "assistant", "content": "Read complete"},
+        {"role": "user", "content": "run tests first"},
+    ]
+
+
+def test_mock_client_uses_policy_feedback_as_current_task() -> None:
+    client = MockModelClient()
+
+    result = client.respond(
+        ModelRequest(
+            input_items=[{"type": "policy_feedback", "content": "run tests first"}],
+            tools=[],
+        )
+    )
+
+    assert result.text == "Mock answer: run tests first"
