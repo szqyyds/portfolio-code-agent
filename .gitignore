@@ -10,3 +10,4 @@ __pycache__/
 agent_output/
 runs/
 docs/superpowers/
+.worktrees/
