@@ -4,11 +4,13 @@ from pathlib import Path
 from typing import List, Optional, TextIO
 import argparse
 import os
+import shlex
 import sys
 
-from .approval import InteractiveApprovalPolicy
+from .approval import InteractiveApprovalPolicy, InteractiveFixApprovalPolicy
 from .eval import load_cases, run_eval
 from .errors import AgentError
+from .fix_workflow import FixConfig, FixRunReport, run_fix
 from .limits import RunLimits
 from .model_client import DeepSeekChatClient, MockModelClient
 from .runner import AgentRunner
@@ -35,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stream", action="store_true", help="Stream the final answer to stdout.")
     parser.add_argument("--trace-file", default=None, help="Append structured trace events to a JSONL file.")
     parser.add_argument("--allow-write", action="store_true", help="Expose write_file with approval.")
+    parser.add_argument("--test-command", default=None, help="User-controlled test command for portfolio fix.")
+    parser.add_argument("--test-timeout", type=float, default=120.0, help="Test timeout in seconds for portfolio fix.")
     parser.add_argument("--workspace", default=".", help="Workspace root for file tools.")
     parser.add_argument("--max-rounds", type=int, default=6, help="Maximum agent tool-call rounds.")
     parser.add_argument("--max-tool-calls", type=int, default=None, help="Maximum tool calls per run.")
@@ -87,6 +91,55 @@ def main(
             stdout=stdout,
             stderr=stderr,
         )
+
+    if args.task[0] == "fix":
+        task = " ".join(args.task[1:]).strip()
+        if not task:
+            print("portfolio fix requires a task", file=stderr)
+            return 2
+        if not args.allow_write:
+            print("portfolio fix requires --allow-write", file=stderr)
+            return 2
+        if not args.test_command:
+            print("portfolio fix requires --test-command", file=stderr)
+            return 2
+        if args.test_timeout <= 0:
+            print("--test-timeout must be positive", file=stderr)
+            return 2
+        try:
+            test_argv = shlex.split(args.test_command)
+        except ValueError as exc:
+            print("Invalid --test-command: {0}".format(exc), file=stderr)
+            return 2
+        if not test_argv:
+            print("--test-command must produce a non-empty argv", file=stderr)
+            return 2
+        try:
+            model_client = _build_model_client(provider, model)
+        except ValueError as exc:
+            print(str(exc), file=stderr)
+            return 2
+        trace = TraceLogger(
+            verbose=args.verbose,
+            stream=stdout,
+            trace_file=trace_file,
+            context={"provider": provider, "model": model, "mode": "fix"},
+        )
+        report = run_fix(
+            task=task,
+            model_client=model_client,
+            workspace=workspace,
+            write_approval_policy=InteractiveApprovalPolicy(stdin=stdin, stdout=stdout),
+            fix_approval_policy=InteractiveFixApprovalPolicy(stdin=stdin, stdout=stdout),
+            trace=trace,
+            allow_write=True,
+            max_rounds=args.max_rounds,
+            limits=limits,
+            config=FixConfig(test_argv=test_argv, test_timeout=args.test_timeout),
+        )
+        target = stdout if report.status == "verified" else stderr
+        _print_fix_report(report, target)
+        return _fix_exit_code(report.status)
 
     if args.task[0] == "eval":
         return run_eval_command(
@@ -441,6 +494,33 @@ def _print_final_text(text: str, stdout: TextIO, stream: bool) -> None:
     for char in text:
         print(char, end="", file=stdout, flush=True)
     print("", file=stdout)
+
+
+def _print_fix_report(report: FixRunReport, stream: TextIO) -> None:
+    print("status: {0}".format(report.status), file=stream)
+    print("changed: {0}".format("yes" if report.changed else "no"), file=stream)
+    print("verified: {0}".format("yes" if report.verified else "no"), file=stream)
+    print("changed_paths: {0}".format(", ".join(report.changed_paths) or "none"), file=stream)
+    print("last_test_exit_code: {0}".format(report.last_test_exit_code), file=stream)
+    print("test_runs: {0}".format(report.test_runs), file=stream)
+    print("rounds: {0}".format(report.rounds), file=stream)
+    print("tool_calls: {0}".format(report.tool_calls), file=stream)
+    print("repair_rounds: {0}".format(report.repair_rounds), file=stream)
+    print("dirty_at_start: {0}".format("yes" if report.dirty_at_start else "no"), file=stream)
+    if report.git_status:
+        print("workspace_status:\n{0}".format(report.git_status), file=stream)
+    if report.git_diff:
+        print("workspace_diff:\n{0}".format(report.git_diff), file=stream)
+    if report.final_text:
+        print("agent_summary:\n{0}".format(report.final_text), file=stream)
+
+
+def _fix_exit_code(status: str) -> int:
+    if status == "verified":
+        return 0
+    if status in {"failed", "unverified"}:
+        return 1
+    return 2
 
 
 def _runtime_context(provider: str, model: str) -> str:

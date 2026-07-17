@@ -1,10 +1,13 @@
 from pathlib import Path
 from io import StringIO
 import json
+import subprocess
 
 import pytest
 
-from portfolio_agent.cli import main
+from portfolio_agent.approval import InteractiveApprovalPolicy, InteractiveFixApprovalPolicy
+from portfolio_agent.cli import _fix_exit_code, _print_fix_report, main
+from portfolio_agent.fix_workflow import FixRunReport
 
 
 def test_cli_mock_outputs_final_answer(tmp_path: Path, capsys) -> None:
@@ -183,3 +186,252 @@ def test_cli_eval_runs_mock_jsonl_cases(tmp_path: Path, capsys) -> None:
     captured = capsys.readouterr()
     assert exit_code == 0
     assert "1/1 passed" in captured.out
+
+
+def test_fix_requires_allow_write_and_test_command(tmp_path: Path, capsys) -> None:
+    exit_code = main(["--mock", "--workspace", str(tmp_path), "fix", "repair it"])
+
+    assert exit_code == 2
+    assert "--allow-write" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("fix_args", "expected_error"),
+    [
+        (["fix"], "portfolio fix requires a task"),
+        (["--allow-write", "fix", "repair"], "portfolio fix requires --test-command"),
+        (["--allow-write", "--test-command", "'unterminated", "fix", "repair"], "Invalid --test-command"),
+        (["--allow-write", "--test-command", "   ", "fix", "repair"], "--test-command must produce a non-empty argv"),
+        (["--allow-write", "--test-command", "python -c pass", "--test-timeout", "0", "fix", "repair"], "--test-timeout must be positive"),
+    ],
+)
+def test_fix_validation_errors_are_specific(tmp_path: Path, capsys, fix_args, expected_error) -> None:
+    exit_code = main(["--mock", "--workspace", str(tmp_path)] + fix_args)
+
+    assert exit_code == 2
+    assert expected_error in capsys.readouterr().err
+
+
+def test_fix_requires_git_repository(tmp_path: Path, capsys) -> None:
+    exit_code = main(
+        [
+            "--mock",
+            "--workspace",
+            str(tmp_path),
+            "--allow-write",
+            "--test-command",
+            "python -c pass",
+            "fix",
+            "repair it",
+        ]
+    )
+
+    assert exit_code == 2
+    assert "not a git repository" in capsys.readouterr().err.lower()
+
+
+def test_fix_passes_exact_dependencies_and_config(tmp_path: Path, monkeypatch) -> None:
+    sentinel_client = object()
+    captured = {}
+    stdin = StringIO("approval input\n")
+    stdout = StringIO()
+    stderr = StringIO()
+    trace_path = tmp_path / "trace.jsonl"
+    command = "python -c \"print('safe')\" ; echo not-run"
+
+    def fake_build_model_client(provider, model):
+        captured["model_args"] = (provider, model)
+        return sentinel_client
+
+    def fake_run_fix(**kwargs):
+        captured.update(kwargs)
+        return make_fix_report("verified")
+
+    class RecordingTraceLogger:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    monkeypatch.setattr("portfolio_agent.cli._build_model_client", fake_build_model_client)
+    monkeypatch.setattr("portfolio_agent.cli.run_fix", fake_run_fix)
+    monkeypatch.setattr("portfolio_agent.cli.TraceLogger", RecordingTraceLogger)
+
+    exit_code = main(
+        [
+            "--mock",
+            "--model",
+            "chosen-model",
+            "--workspace",
+            str(tmp_path),
+            "--allow-write",
+            "--verbose",
+            "--trace-file",
+            str(trace_path),
+            "--max-rounds",
+            "9",
+            "--max-tool-calls",
+            "3",
+            "--max-tool-output-chars",
+            "40",
+            "--max-total-tool-output-chars",
+            "70",
+            "--test-command",
+            command,
+            "--test-timeout",
+            "4.5",
+            "fix",
+            "repair",
+            "it",
+        ],
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == 0
+    assert captured["task"] == "repair it"
+    assert captured["model_client"] is sentinel_client
+    assert captured["model_args"] == ("mock", "chosen-model")
+    assert captured["workspace"] == tmp_path.resolve()
+    assert isinstance(captured["write_approval_policy"], InteractiveApprovalPolicy)
+    assert captured["write_approval_policy"].stdin is stdin
+    assert captured["write_approval_policy"].stdout is stdout
+    assert isinstance(captured["fix_approval_policy"], InteractiveFixApprovalPolicy)
+    assert captured["fix_approval_policy"].stdin is stdin
+    assert captured["fix_approval_policy"].stdout is stdout
+    assert captured["trace"].verbose is True
+    assert captured["trace"].stream is stdout
+    assert captured["trace"].trace_file == trace_path.resolve()
+    assert captured["trace"].context == {"provider": "mock", "model": "chosen-model", "mode": "fix"}
+    assert captured["allow_write"] is True
+    assert captured["max_rounds"] == 9
+    assert captured["limits"].max_tool_calls == 3
+    assert captured["limits"].max_tool_output_chars == 40
+    assert captured["limits"].max_total_tool_output_chars == 70
+    assert captured["config"].test_argv == ["python", "-c", "print('safe')", ";", "echo", "not-run"]
+    assert captured["config"].test_timeout == 4.5
+    assert command not in stdout.getvalue()
+    assert command not in stderr.getvalue()
+
+
+def make_fix_report(status: str) -> FixRunReport:
+    return FixRunReport(
+        status=status,
+        changed=True,
+        changed_paths=["app.py"],
+        verified=status == "verified",
+        dirty_at_start=False,
+        test_runs=1,
+        last_test_exit_code=0 if status == "verified" else 1,
+        rounds=4,
+        tool_calls=3,
+        repair_rounds=0,
+        safety_rejections=0,
+        elapsed_ms=50,
+        final_text="done",
+        git_status=" M app.py",
+        git_diff="diff --git a/app.py b/app.py",
+    )
+
+
+def test_fix_prints_deterministic_verified_report(tmp_path: Path, monkeypatch, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr("portfolio_agent.cli.run_fix", lambda **kwargs: make_fix_report("verified"))
+
+    exit_code = main(
+        [
+            "--mock",
+            "--workspace",
+            str(tmp_path),
+            "--allow-write",
+            "--test-command",
+            "python -c pass",
+            "fix",
+            "repair it",
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "status: verified" in output
+    assert "changed: yes" in output
+    assert "last_test_exit_code: 0" in output
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_exit", "report_stream"),
+    [
+        ("verified", 0, "stdout"),
+        ("failed", 1, "stderr"),
+        ("unverified", 1, "stderr"),
+        ("configuration_error", 2, "stderr"),
+        ("plan_rejected", 2, "stderr"),
+        ("user_aborted", 2, "stderr"),
+    ],
+)
+def test_fix_routes_each_status_report_to_its_exit_stream(
+    tmp_path: Path, monkeypatch, status: str, expected_exit: int, report_stream: str
+) -> None:
+    monkeypatch.setattr("portfolio_agent.cli.run_fix", lambda **kwargs: make_fix_report(status))
+    stdout = StringIO()
+    stderr = StringIO()
+
+    exit_code = main(
+        [
+            "--mock",
+            "--workspace",
+            str(tmp_path),
+            "--allow-write",
+            "--test-command",
+            "python -c pass",
+            "fix",
+            "repair",
+        ],
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == expected_exit
+    target_stream = stdout if report_stream == "stdout" else stderr
+    assert "status: {0}\n".format(status) in target_stream.getvalue()
+    other_stream = stderr if report_stream == "stdout" else stdout
+    assert other_stream.getvalue() == ""
+
+
+def test_fix_report_is_complete_and_ordered() -> None:
+    output = StringIO()
+
+    _print_fix_report(make_fix_report("verified"), output)
+
+    assert output.getvalue() == (
+        "status: verified\n"
+        "changed: yes\n"
+        "verified: yes\n"
+        "changed_paths: app.py\n"
+        "last_test_exit_code: 0\n"
+        "test_runs: 1\n"
+        "rounds: 4\n"
+        "tool_calls: 3\n"
+        "repair_rounds: 0\n"
+        "dirty_at_start: no\n"
+        "workspace_status:\n"
+        " M app.py\n"
+        "workspace_diff:\n"
+        "diff --git a/app.py b/app.py\n"
+        "agent_summary:\n"
+        "done\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("verified", 0),
+        ("failed", 1),
+        ("unverified", 1),
+        ("configuration_error", 2),
+        ("plan_rejected", 2),
+        ("user_aborted", 2),
+    ],
+)
+def test_fix_exit_code_mapping(status: str, expected: int) -> None:
+    assert _fix_exit_code(status) == expected
