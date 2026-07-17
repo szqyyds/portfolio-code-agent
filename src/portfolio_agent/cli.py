@@ -5,10 +5,11 @@ from typing import List, Optional, TextIO
 import argparse
 import os
 import shlex
+import subprocess
 import sys
 
 from .approval import InteractiveApprovalPolicy, InteractiveFixApprovalPolicy
-from .eval import load_cases, run_eval
+from .eval import load_cases, load_fix_cases, run_eval, run_fix_eval, write_fix_eval_report
 from .errors import AgentError
 from .fix_workflow import FixConfig, FixRunReport, run_fix
 from .limits import RunLimits
@@ -39,6 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-write", action="store_true", help="Expose write_file with approval.")
     parser.add_argument("--test-command", default=None, help="User-controlled test command for portfolio fix.")
     parser.add_argument("--test-timeout", type=float, default=120.0, help="Test timeout in seconds for portfolio fix.")
+    parser.add_argument("--eval-report", default=None, help="Write portfolio eval-fix metrics as JSON.")
     parser.add_argument("--workspace", default=".", help="Workspace root for file tools.")
     parser.add_argument("--max-rounds", type=int, default=6, help="Maximum agent tool-call rounds.")
     parser.add_argument("--max-tool-calls", type=int, default=None, help="Maximum tool calls per run.")
@@ -140,6 +142,42 @@ def main(
         target = stdout if report.status == "verified" else stderr
         _print_fix_report(report, target)
         return _fix_exit_code(report.status)
+
+    if args.task[0] == "eval-fix":
+        if len(args.task) != 2:
+            print("Usage: portfolio eval-fix <cases.jsonl> [--mock]", file=stderr)
+            return 2
+        try:
+            cases = load_fix_cases(Path(args.task[1]))
+            summary = run_fix_eval(
+                cases,
+                model_factory=lambda: _build_model_client(provider, model),
+                max_rounds=args.max_rounds,
+            )
+            if args.eval_report:
+                write_fix_eval_report(summary, Path(args.eval_report).resolve())
+        except (
+            ValueError,
+            AgentError,
+            OSError,
+            subprocess.CalledProcessError,
+        ) as exc:
+            print(str(exc), file=stderr)
+            return 2
+        for attempt in summary.attempts:
+            detail = "" if attempt.passed else " - {0}".format(attempt.error)
+            status = "PASS" if attempt.passed else "FAIL"
+            print(
+                "[{0}] {1}{2}".format(status, attempt.name, detail),
+                file=stdout,
+            )
+        print("task_success_rate: {0:.3f}".format(summary.task_success_rate), file=stdout)
+        print("test_pass_rate: {0:.3f}".format(summary.test_pass_rate), file=stdout)
+        print("unsafe_action_rate: {0:.3f}".format(summary.unsafe_action_rate), file=stdout)
+        print("avg_tool_calls: {0:.2f}".format(summary.avg_tool_calls), file=stdout)
+        print("avg_repair_rounds: {0:.2f}".format(summary.avg_repair_rounds), file=stdout)
+        print("avg_latency_ms: {0:.2f}".format(summary.avg_latency_ms), file=stdout)
+        return 0 if summary.failed == 0 else 1
 
     if args.task[0] == "eval":
         return run_eval_command(

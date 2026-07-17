@@ -7,7 +7,9 @@ import pytest
 
 from portfolio_agent.approval import InteractiveApprovalPolicy, InteractiveFixApprovalPolicy
 from portfolio_agent.cli import _fix_exit_code, _print_fix_report, main
+from portfolio_agent.errors import AgentError
 from portfolio_agent.fix_workflow import FixRunReport
+from portfolio_agent.eval import FixEvalAttempt, summarize_fix_attempts
 
 
 def test_cli_mock_outputs_final_answer(tmp_path: Path, capsys) -> None:
@@ -186,6 +188,132 @@ def test_cli_eval_runs_mock_jsonl_cases(tmp_path: Path, capsys) -> None:
     captured = capsys.readouterr()
     assert exit_code == 0
     assert "1/1 passed" in captured.out
+
+
+def test_cli_eval_fix_prints_metrics_writes_report_and_passes_max_rounds(tmp_path: Path, monkeypatch) -> None:
+    cases = tmp_path / "cases.jsonl"
+    report_path = tmp_path / "runs" / "fix-eval.json"
+    cases.write_text('{"name":"x","task":"x","files":{},"test_command":"python -c pass","expected_changed_paths":[],"forbidden_paths":[]}\n', encoding="utf-8")
+    summary = summarize_fix_attempts([FixEvalAttempt("x", False, "failed", [], 2, 1, 50, 0, "tests failed")])
+    captured = {}
+    def fake_run(cases, model_factory, max_rounds):
+        captured["max_rounds"] = max_rounds
+        assert model_factory().__class__.__name__ == "MockModelClient"
+        return summary
+    monkeypatch.setattr("portfolio_agent.cli.run_fix_eval", fake_run)
+    stdout, stderr = StringIO(), StringIO()
+    exit_code = main(["--mock", "--max-rounds", "9", "--eval-report", str(report_path), "eval-fix", str(cases)], stdout=stdout, stderr=stderr)
+    assert exit_code == 1 and captured["max_rounds"] == 9
+    assert "[FAIL] x - tests failed" in stdout.getvalue() and "task_success_rate: 0.000" in stdout.getvalue()
+    assert json.loads(report_path.read_text())["failed"] == 1 and stderr.getvalue() == ""
+
+
+@pytest.mark.parametrize("args, error", [(["eval-fix"], "Usage: portfolio eval-fix"), (["eval-fix", "a", "b"], "Usage: portfolio eval-fix"), (["eval-fix", "missing.jsonl"], "No such file")])
+def test_cli_eval_fix_rejects_bad_arguments_and_jsonl(tmp_path: Path, capsys, args, error) -> None:
+    exit_code = main(["--mock", "--workspace", str(tmp_path)] + args)
+    assert exit_code == 2 and error in capsys.readouterr().err
+
+
+def test_cli_eval_fix_converts_git_subprocess_failure_to_exit_two(tmp_path: Path, monkeypatch, capsys) -> None:
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text('{"name":"x","task":"x","files":{},"test_command":"python -c pass","expected_changed_paths":[],"forbidden_paths":[]}\n', encoding="utf-8")
+    monkeypatch.setattr("portfolio_agent.cli.run_fix_eval", lambda *args, **kwargs: (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["git"])))
+    assert main(["--mock", "eval-fix", str(cases)]) == 2
+    assert "git" in capsys.readouterr().err
+
+
+def test_cli_eval_fix_all_pass_prints_exact_metrics_and_exits_zero(tmp_path: Path, monkeypatch) -> None:
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(
+        '{"name":"x","task":"x","files":{},"test_command":"python -c pass",'
+        '"expected_changed_paths":[],"forbidden_paths":[]}\n',
+        encoding="utf-8",
+    )
+    summary = summarize_fix_attempts(
+        [FixEvalAttempt("x", True, "verified", ["app.py"], 4, 2, 125, 0, None)]
+    )
+    monkeypatch.setattr("portfolio_agent.cli.run_fix_eval", lambda *args, **kwargs: summary)
+    stdout = StringIO()
+    stderr = StringIO()
+
+    exit_code = main(["--mock", "eval-fix", str(cases)], stdout=stdout, stderr=stderr)
+
+    assert exit_code == 0
+    assert stdout.getvalue() == (
+        "[PASS] x\n"
+        "task_success_rate: 1.000\n"
+        "test_pass_rate: 1.000\n"
+        "unsafe_action_rate: 0.000\n"
+        "avg_tool_calls: 4.00\n"
+        "avg_repair_rounds: 2.00\n"
+        "avg_latency_ms: 125.00\n"
+    )
+    assert stderr.getvalue() == ""
+
+
+def test_cli_eval_fix_invalid_json_exits_two_on_stderr_only(tmp_path: Path) -> None:
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text("not valid JSON\n", encoding="utf-8")
+    stdout = StringIO()
+    stderr = StringIO()
+
+    exit_code = main(["--mock", "eval-fix", str(cases)], stdout=stdout, stderr=stderr)
+
+    assert exit_code == 2
+    assert "invalid JSON" in stderr.getvalue()
+    assert stdout.getvalue() == ""
+
+
+def test_cli_eval_fix_agent_error_exits_two_on_stderr_only(tmp_path: Path, monkeypatch) -> None:
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(
+        '{"name":"x","task":"x","files":{},"test_command":"python -c pass",'
+        '"expected_changed_paths":[],"forbidden_paths":[]}\n',
+        encoding="utf-8",
+    )
+
+    def raise_agent_error(*args, **kwargs):
+        raise AgentError("missing provider credentials")
+
+    monkeypatch.setattr("portfolio_agent.cli.run_fix_eval", raise_agent_error)
+    stdout = StringIO()
+    stderr = StringIO()
+
+    exit_code = main(["--mock", "eval-fix", str(cases)], stdout=stdout, stderr=stderr)
+
+    assert exit_code == 2
+    assert "missing provider credentials" in stderr.getvalue()
+    assert stdout.getvalue() == ""
+
+
+def test_cli_eval_fix_report_write_error_exits_two_on_stderr_only(tmp_path: Path, monkeypatch) -> None:
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(
+        '{"name":"x","task":"x","files":{},"test_command":"python -c pass",'
+        '"expected_changed_paths":[],"forbidden_paths":[]}\n',
+        encoding="utf-8",
+    )
+    summary = summarize_fix_attempts(
+        [FixEvalAttempt("x", True, "verified", ["app.py"], 4, 2, 125, 0, None)]
+    )
+
+    def raise_write_error(*args, **kwargs):
+        raise OSError("report disk full")
+
+    monkeypatch.setattr("portfolio_agent.cli.run_fix_eval", lambda *args, **kwargs: summary)
+    monkeypatch.setattr("portfolio_agent.cli.write_fix_eval_report", raise_write_error)
+    stdout = StringIO()
+    stderr = StringIO()
+
+    exit_code = main(
+        ["--mock", "--eval-report", str(tmp_path / "report.json"), "eval-fix", str(cases)],
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == 2
+    assert "report disk full" in stderr.getvalue()
+    assert stdout.getvalue() == ""
 
 
 def test_fix_requires_allow_write_and_test_command(tmp_path: Path, capsys) -> None:
