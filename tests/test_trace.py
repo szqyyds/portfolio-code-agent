@@ -93,6 +93,50 @@ def test_trace_writer_redacts_nested_secrets_without_mutating_trace(
     assert secret_trace.tool_result.output == secret_output
 
 
+def test_trace_writer_redacts_free_text_credential_assignments(
+    tmp_path, sample_trace
+):
+    path = tmp_path / "run.jsonl"
+    task = "my password is plain-value-123"
+    reason = "TOKEN: nested-token-456"
+    answer = "api key is answer-value-789"
+    final_answer = "authorization: Bearer auth-value-012"
+    forms = ["password=pass-eq-111", "api_key=api-eq-222"]
+    secret_trace = replace(
+        sample_trace,
+        task=task,
+        decision=replace(sample_trace.decision, reason=reason, answer=answer),
+        tool_result=ToolResult(ok=True, output={"forms": forms}),
+        final_answer=final_answer,
+    )
+
+    JsonlTraceWriter(path).append(secret_trace)
+
+    persisted = path.read_text(encoding="utf-8")
+    for secret in (
+        "plain-value-123",
+        "nested-token-456",
+        "answer-value-789",
+        "auth-value-012",
+        "pass-eq-111",
+        "api-eq-222",
+    ):
+        assert secret not in persisted
+    payload = json.loads(persisted)
+    assert payload["task"] == "my password is [REDACTED]"
+    assert payload["decision"]["reason"] == "TOKEN: [REDACTED]"
+    assert payload["decision"]["answer"] == "api key is [REDACTED]"
+    assert payload["final_answer"] == "authorization: [REDACTED]"
+    assert payload["tool_result"]["output"]["forms"] == [
+        "password=[REDACTED]",
+        "api_key=[REDACTED]",
+    ]
+    assert secret_trace.task == task
+    assert secret_trace.decision.reason == reason
+    assert secret_trace.decision.answer == answer
+    assert secret_trace.final_answer == final_answer
+
+
 def test_writer_appends_one_versioned_object_per_line(tmp_path, sample_trace):
     path = tmp_path / "run.jsonl"
     writer = JsonlTraceWriter(path)
