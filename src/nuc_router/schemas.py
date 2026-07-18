@@ -51,6 +51,23 @@ class TaskCase:
     query: str
     expected_action: Action
     expected_tool_name: Optional[str] = None
+    gold_arguments: Dict[str, object] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return self.case_id
+
+    @property
+    def gold_action(self) -> Action:
+        return self.expected_action
+
+    @property
+    def gold_tool(self) -> Optional[str]:
+        return self.expected_tool_name
+
+    @property
+    def gold_tool_name(self) -> Optional[str]:
+        return self.expected_tool_name
 
 
 @dataclass(frozen=True)
