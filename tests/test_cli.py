@@ -18,6 +18,17 @@ def test_ask_mock_prints_decision_and_answer(capsys):
     assert "42" in output
 
 
+def test_ask_mock_executes_weather_for_chinese_city(capsys):
+    code = main(["ask", "北京天气如何", "--provider", "mock"])
+
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "tool_call" in output
+    assert "weather_lookup" in output
+    assert "Beijing" in output
+    assert "sunny" in output
+
+
 def test_benchmark_mock_writes_report(tmp_path):
     code = main(
         [

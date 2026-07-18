@@ -16,7 +16,8 @@ _API_KEY_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+", re.IGNORECASE
 )
 _CREDENTIAL_ASSIGNMENT_PATTERN = re.compile(
-    r"(?P<prefix>\b(?:password|token|api[\s_-]?key|authorization)\b"
+    r"(?P<prefix>\b(?:client[\s_-]?secret|password|token|secret|"
+    r"api[\s_-]?key|authorization)\b"
     r"(?:\s+is\s+|\s*[:=]\s*))"
     r"(?P<value>(?:bearer\s+)?[^\s,;]+)",
     re.IGNORECASE,

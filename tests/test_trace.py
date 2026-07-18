@@ -137,6 +137,21 @@ def test_trace_writer_redacts_free_text_credential_assignments(
     assert secret_trace.final_answer == final_answer
 
 
+def test_trace_writer_redacts_client_secret_text_without_mutating_trace(
+    tmp_path, sample_trace
+):
+    path = tmp_path / "run.jsonl"
+    task = "client_secret=plain-secret-value"
+    secret_trace = replace(sample_trace, task=task)
+
+    JsonlTraceWriter(path).append(secret_trace)
+
+    persisted = path.read_text(encoding="utf-8")
+    assert "plain-secret-value" not in persisted
+    assert json.loads(persisted)["task"] == "client_secret=[REDACTED]"
+    assert secret_trace.task == task
+
+
 def test_writer_appends_one_versioned_object_per_line(tmp_path, sample_trace):
     path = tmp_path / "run.jsonl"
     writer = JsonlTraceWriter(path)

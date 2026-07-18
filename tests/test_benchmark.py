@@ -154,6 +154,43 @@ def test_run_benchmark_uses_prompt_gate_decision_metadata_end_to_end(tmp_path):
     )
 
 
+def test_run_benchmark_executes_supported_chinese_weather_cities(tmp_path):
+    dataset_path = tmp_path / "weather.jsonl"
+    rows = [
+        {
+            "id": "weather-" + city,
+            "query": city + "天气如何",
+            "gold_action": "tool_call",
+            "gold_tool": "weather_lookup",
+            "gold_arguments": {"city": city},
+        }
+        for city in ("北京", "上海", "深圳")
+    ]
+    dataset_path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    config = BenchmarkConfig(
+        dataset_path=dataset_path,
+        policy=PromptGatePolicy(MockModelClient()),
+        provider="mock",
+        model="mock-router-v1",
+        seed=0,
+        run_dir=tmp_path / "runs",
+    )
+
+    report = run_benchmark(config)
+
+    traces = load_traces(report.trace_path)
+    assert report.metrics.task_success_rate == 1.0
+    assert all(trace.success for trace in traces)
+    assert {trace.tool_result.output["city"] for trace in traces} == {
+        "Beijing",
+        "Shanghai",
+        "Shenzhen",
+    }
+
+
 def test_run_benchmark_rejects_config_policy_metadata_mismatch(tmp_path):
     dataset_path = tmp_path / "smoke.jsonl"
     write_dataset(dataset_path)

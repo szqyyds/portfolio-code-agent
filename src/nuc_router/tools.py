@@ -1,11 +1,20 @@
 """Pure, deterministic handlers used by the default registry."""
 
 import ast
+import math
 import operator
 from typing import Callable, Dict
 
 
 Handler = Callable[[Dict[str, object]], Dict[str, object]]
+
+
+_MAX_EXPRESSION_LENGTH = 256
+_MAX_AST_NODES = 64
+_MAX_AST_DEPTH = 16
+_MAX_ABS_CONSTANT = 10**12
+_MAX_ABS_EXPONENT = 12
+_MAX_ABS_RESULT = 10**100
 
 
 _BINARY_OPERATORS = {
@@ -23,6 +32,11 @@ _WEATHER = {
     "beijing": {"city": "Beijing", "condition": "sunny", "temperature_c": 22},
     "shanghai": {"city": "Shanghai", "condition": "cloudy", "temperature_c": 24},
     "shenzhen": {"city": "Shenzhen", "condition": "rain", "temperature_c": 28},
+}
+_CITY_ALIASES = {
+    "北京": "beijing",
+    "上海": "shanghai",
+    "深圳": "shenzhen",
 }
 _KNOWLEDGE = {
     "nuc-router": "NUC-Router is a deterministic tool-routing lab.",
@@ -50,30 +64,72 @@ def calculator(arguments: Dict[str, object]) -> Dict[str, object]:
     expression = arguments.get("expression")
     if not isinstance(expression, str):
         raise ValueError("expression must be a string")
+    if len(expression) > _MAX_EXPRESSION_LENGTH:
+        raise ValueError("expression is too long")
     try:
-        node = ast.parse(expression, mode="eval").body
-        value = _evaluate_expression(node)
-    except (ArithmeticError, SyntaxError, TypeError, ValueError) as error:
+        tree = ast.parse(expression, mode="eval")
+        _validate_ast_limits(tree)
+        value = _evaluate_expression(tree.body)
+        _validate_result(value)
+    except (
+        ArithmeticError,
+        RecursionError,
+        SyntaxError,
+        TypeError,
+        ValueError,
+    ) as error:
         raise ValueError("expression must contain safe arithmetic only") from error
     return {"value": value}
 
 
+def _validate_ast_limits(tree: ast.AST) -> None:
+    stack = [(tree, 1)]
+    node_count = 0
+    while stack:
+        node, depth = stack.pop()
+        node_count += 1
+        if node_count > _MAX_AST_NODES or depth > _MAX_AST_DEPTH:
+            raise ValueError("expression is too complex")
+        stack.extend(
+            (child, depth + 1) for child in ast.iter_child_nodes(node)
+        )
+
+
 def _evaluate_expression(node: ast.AST) -> object:
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        if isinstance(node.value, bool):
-            raise ValueError("booleans are not numeric constants")
+        if isinstance(node.value, bool) or abs(node.value) > _MAX_ABS_CONSTANT:
+            raise ValueError("numeric constant is out of bounds")
         return node.value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPERATORS:
         return _UNARY_OPERATORS[type(node.op)](_evaluate_expression(node.operand))
     if isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPERATORS:
+        if isinstance(node.op, ast.Pow):
+            exponent = _evaluate_expression(node.right)
+            if (
+                isinstance(exponent, bool)
+                or not isinstance(exponent, int)
+                or abs(exponent) > _MAX_ABS_EXPONENT
+            ):
+                raise ValueError("exponent is out of bounds")
+            return operator.pow(_evaluate_expression(node.left), exponent)
         return _BINARY_OPERATORS[type(node.op)](
             _evaluate_expression(node.left), _evaluate_expression(node.right)
         )
     raise ValueError("unsupported expression")
 
 
+def _validate_result(value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("result must be numeric")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("result must be finite")
+    if abs(value) > _MAX_ABS_RESULT:
+        raise ValueError("result is out of bounds")
+
+
 def weather_lookup(arguments: Dict[str, object]) -> Dict[str, object]:
-    city = _required_text(arguments, "city").lower()
+    raw_city = _required_text(arguments, "city")
+    city = _CITY_ALIASES.get(raw_city, raw_city.lower())
     if city not in _WEATHER:
         raise ValueError("city not found")
     return dict(_WEATHER[city])
