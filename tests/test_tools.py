@@ -1,7 +1,9 @@
 from pathlib import Path
+import os
 
 import pytest
 
+import portfolio_agent.tools as tools_module
 from portfolio_agent.approval import StaticApprovalPolicy
 from portfolio_agent.errors import ToolError
 from portfolio_agent.tools import ExecutionContext, Tool, build_default_registry
@@ -188,6 +190,65 @@ def test_patch_file_replaces_unique_text_inside_workspace(tmp_path: Path) -> Non
     assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "hello new world\n"
 
 
+@pytest.mark.parametrize("tool_name", ["write_file", "patch_file"])
+def test_write_tools_reject_hard_linked_targets(tmp_path: Path, tool_name: str) -> None:
+    approved = tmp_path / "approved.txt"
+    unapproved = tmp_path / "unapproved.txt"
+    approved.write_text("old\n", encoding="utf-8")
+    os.link(approved, unapproved)
+    arguments = (
+        {"path": "approved.txt", "content": "new\n", "overwrite": True}
+        if tool_name == "write_file"
+        else {"path": "approved.txt", "old_text": "old", "new_text": "new"}
+    )
+
+    with pytest.raises(ToolError, match="hard-linked"):
+        build_default_registry().execute(
+            tool_name,
+            arguments,
+            make_context(tmp_path, allow_write=True),
+        )
+
+    assert approved.read_text(encoding="utf-8") == "old\n"
+    assert unapproved.read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.parametrize("tool_name", ["write_file", "patch_file"])
+def test_write_tools_atomically_replace_a_hardlink_created_after_approval(
+    tmp_path: Path,
+    monkeypatch,
+    tool_name: str,
+) -> None:
+    approved = tmp_path / "approved.txt"
+    unapproved = tmp_path / "unapproved.txt"
+    approved.write_text("old\n", encoding="utf-8")
+    unapproved.write_text("old\n", encoding="utf-8")
+    checks = []
+
+    def create_racing_hardlink(path: Path) -> None:
+        checks.append(path)
+        if len(checks) == 2:
+            path.unlink()
+            os.link(unapproved, path)
+
+    monkeypatch.setattr(tools_module, "_reject_hard_linked_target", create_racing_hardlink)
+    arguments = (
+        {"path": "approved.txt", "content": "new\n", "overwrite": True}
+        if tool_name == "write_file"
+        else {"path": "approved.txt", "old_text": "old", "new_text": "new"}
+    )
+
+    build_default_registry().execute(
+        tool_name,
+        arguments,
+        make_context(tmp_path, allow_write=True),
+    )
+
+    assert len(checks) == 2
+    assert approved.read_text(encoding="utf-8") == "new\n"
+    assert unapproved.read_text(encoding="utf-8") == "old\n"
+
+
 def test_patch_file_calls_guard_before_approval_and_observer_after_write(tmp_path: Path) -> None:
     target = tmp_path / "note.txt"
     target.write_text("hello old world\n", encoding="utf-8")
@@ -252,19 +313,15 @@ def test_patch_file_does_not_call_observer_when_write_fails(tmp_path: Path, monk
             calls.append("approval")
             return True
 
-    original_write_text = Path.write_text
-
-    def fail_target_write(path, content, **kwargs):
-        if path == target:
-            calls.append("write")
-            raise OSError("write failed")
-        return original_write_text(path, content, **kwargs)
+    def fail_target_write(source, destination):
+        calls.append("write")
+        raise OSError("write failed")
 
     context = make_context(tmp_path, allow_write=True)
     context.approval_policy = RecordingApprovalPolicy()
     context.write_guard = lambda path: calls.append("guard")
     context.write_observer = lambda path: calls.append("observer")
-    monkeypatch.setattr(Path, "write_text", fail_target_write)
+    monkeypatch.setattr(tools_module.os, "replace", fail_target_write)
 
     with pytest.raises(OSError, match="write failed"):
         build_default_registry().execute(

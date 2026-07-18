@@ -5,6 +5,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 import ast
 import operator
+import os
+import stat
+import tempfile
 
 from .approval import ApprovalPolicy, WriteRequest
 from .errors import ToolError
@@ -264,13 +267,15 @@ def write_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     existed_before = path.exists()
     if existed_before and not overwrite:
         raise ToolError("File already exists; set overwrite=true and approve the write")
+    _reject_hard_linked_target(path)
     if context.write_guard:
         context.write_guard(path)
     request = WriteRequest(path=path, content=content, overwrite=overwrite)
     if not context.approval_policy.approve_write(request):
         raise ToolError("write_file rejected by user")
+    _reject_hard_linked_target(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    _write_text_atomically(path, content)
     if context.write_observer:
         context.write_observer(path)
     return {
@@ -292,6 +297,7 @@ def patch_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
         raise ToolError("File does not exist: {0}".format(_display_path(context.workspace_root, path)))
     if path.stat().st_size > MAX_WRITE_BYTES:
         raise ToolError("File is too large to patch")
+    _reject_hard_linked_target(path)
 
     content = _read_text(path)
     match_count = content.count(old_text)
@@ -308,7 +314,8 @@ def patch_file(arguments: Dict[str, Any], context: ExecutionContext) -> Dict[str
     request = WriteRequest(path=path, content=patched, overwrite=True)
     if not context.approval_policy.approve_write(request):
         raise ToolError("patch_file rejected by user")
-    path.write_text(patched, encoding="utf-8")
+    _reject_hard_linked_target(path)
+    _write_text_atomically(path, patched)
     if context.write_observer:
         context.write_observer(path)
     return {
@@ -323,6 +330,37 @@ def _require_string(arguments: Dict[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ToolError("{0} must be a non-empty string".format(key))
     return value
+
+
+def _reject_hard_linked_target(path: Path) -> None:
+    if path.exists() and path.stat().st_nlink > 1:
+        raise ToolError("hard-linked files cannot be modified safely")
+
+
+def _write_text_atomically(path: Path, content: str) -> None:
+    descriptor, raw_temporary_path = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=".safepatch-write-",
+    )
+    temporary_path = Path(raw_temporary_path)
+    try:
+        if path.exists():
+            os.fchmod(descriptor, stat.S_IMODE(path.stat().st_mode))
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(str(temporary_path), str(path))
+    except BaseException:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _safe_path(root: Path, user_path: str) -> Path:

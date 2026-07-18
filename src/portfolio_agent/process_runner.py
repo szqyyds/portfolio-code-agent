@@ -6,7 +6,7 @@ from typing import List, Optional
 import os
 import signal
 import subprocess
-import tempfile
+import threading
 import time
 
 from .errors import ToolError
@@ -20,6 +20,25 @@ class ProcessResult:
     timed_out: bool
     output: str
     truncated: bool
+
+
+class _BoundedTail:
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max(0, max_bytes)
+        self.total_bytes = 0
+        self.data = bytearray()
+
+    def feed(self, chunk: bytes) -> None:
+        self.total_bytes += len(chunk)
+        if self.max_bytes == 0:
+            return
+        if len(chunk) >= self.max_bytes:
+            self.data = bytearray(chunk[-self.max_bytes :])
+            return
+        self.data.extend(chunk)
+        overflow = len(self.data) - self.max_bytes
+        if overflow > 0:
+            del self.data[:overflow]
 
 
 class RestrictedProcessRunner:
@@ -38,43 +57,79 @@ class RestrictedProcessRunner:
         started = time.perf_counter()
         timed_out = False
         exit_code: Optional[int]
-        with tempfile.TemporaryFile() as output_file:
+        tail = _BoundedTail(self.max_output_bytes)
+        try:
+            process = subprocess.Popen(
+                argv,
+                cwd=str(cwd),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                shell=False,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ToolError("process could not start: {0}".format(exc))
+        if process.stdout is None:
+            raise ToolError("process output pipe was not created")
+
+        output_stream = process.stdout
+
+        def collect_output() -> None:
             try:
-                process = subprocess.Popen(
-                    argv,
-                    cwd=str(cwd),
-                    stdin=subprocess.DEVNULL,
-                    stdout=output_file,
-                    stderr=subprocess.STDOUT,
-                    shell=False,
-                    start_new_session=True,
-                )
-            except OSError as exc:
-                raise ToolError("process could not start: {0}".format(exc))
-            try:
-                exit_code = process.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                exit_code = None
+                while True:
+                    chunk = output_stream.read(8192)
+                    if not chunk:
+                        break
+                    tail.feed(chunk)
+            except (OSError, ValueError):
+                pass
+            finally:
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                    output_stream.close()
+                except OSError:
                     pass
+
+        collector = threading.Thread(target=collect_output, daemon=True)
+        collector.start()
+        try:
+            exit_code = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            exit_code = None
+            _signal_process_group(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                _signal_process_group(process.pid, signal.SIGKILL)
                 try:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                        output_stream.close()
+                    except OSError:
                         pass
-                    process.wait(timeout=1)
+                    collector.join(timeout=1)
+                    raise ToolError("process did not stop after SIGKILL") from None
 
-            output_file.flush()
-            output_file.seek(0, os.SEEK_END)
-            total_bytes = output_file.tell()
-            start = max(0, total_bytes - self.max_output_bytes)
-            output_file.seek(start)
-            raw = output_file.read(self.max_output_bytes)
+        collector.join(timeout=0.1)
+        if collector.is_alive():
+            _signal_process_group(process.pid, signal.SIGTERM)
+            collector.join(timeout=1)
+        if collector.is_alive():
+            _signal_process_group(process.pid, signal.SIGKILL)
+            collector.join(timeout=1)
+        if collector.is_alive():
+            try:
+                output_stream.close()
+            except (OSError, ValueError):
+                pass
+            collector.join(timeout=1)
+        if collector.is_alive():
+            raise ToolError("process output collector did not stop")
+
+        total_bytes = tail.total_bytes
+        raw = bytes(tail.data)
 
         text = raw.decode("utf-8", errors="replace")
         lines = text.splitlines()
@@ -92,3 +147,10 @@ class RestrictedProcessRunner:
             output=output,
             truncated=truncated,
         )
+
+
+def _signal_process_group(pid: int, requested_signal: int) -> None:
+    try:
+        os.killpg(pid, requested_signal)
+    except ProcessLookupError:
+        pass
