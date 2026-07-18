@@ -1,0 +1,86 @@
+"""Stable JSONL persistence for NUC-Router run traces."""
+
+import json
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Dict, List
+
+from .schemas import Action, Decision, RunTrace, ToolResult
+
+
+TRACE_VERSION = "1.0"
+
+
+class JsonlTraceWriter:
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+
+    def append(self, trace: RunTrace) -> None:
+        payload = _to_json_value(trace)
+        payload = {"trace_version": TRACE_VERSION, **payload}
+        with self._path.open("a", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
+            stream.write("\n")
+
+
+def load_traces(path: Path) -> List[RunTrace]:
+    traces = []
+    with Path(path).open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            payload = json.loads(line)
+            if not isinstance(payload, dict):
+                raise ValueError("trace line must be a JSON object")
+            version = payload.pop("trace_version", None)
+            if version != TRACE_VERSION:
+                raise ValueError("unsupported trace version: {0}".format(version))
+            traces.append(_run_trace_from_dict(payload))
+    return traces
+
+
+def _to_json_value(value):
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value):
+        return {
+            field.name: _to_json_value(getattr(value, field.name))
+            for field in fields(value)
+        }
+    if isinstance(value, dict):
+        return {key: _to_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json_value(item) for item in value]
+    return value
+
+
+def _run_trace_from_dict(payload: Dict[str, object]) -> RunTrace:
+    values = dict(payload)
+    decision_payload = values.get("decision")
+    if not isinstance(decision_payload, dict):
+        raise ValueError("trace decision must be a JSON object")
+    values["decision"] = _decision_from_dict(decision_payload)
+
+    result_payload = values.get("tool_result")
+    if result_payload is not None:
+        if not isinstance(result_payload, dict):
+            raise ValueError("trace tool_result must be a JSON object or null")
+        values["tool_result"] = ToolResult(**result_payload)
+    return RunTrace(**values)
+
+
+def _decision_from_dict(payload: Dict[str, object]) -> Decision:
+    values = dict(payload)
+    try:
+        values["action"] = Action(values["action"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("trace decision has an invalid action") from error
+    exposed_tools = values.get("exposed_tools", [])
+    if not isinstance(exposed_tools, list):
+        raise ValueError("trace exposed_tools must be a JSON array")
+    values["exposed_tools"] = tuple(exposed_tools)
+    return Decision(**values)
+
+
+__all__ = ["JsonlTraceWriter", "TRACE_VERSION", "load_traces"]

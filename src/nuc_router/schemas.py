@@ -65,6 +65,16 @@ class ToolResult:
 class RunTrace:
     task_id: str
     decision: Decision
-    tool_results: Tuple[ToolResult, ...] = ()
+    tool_result: Optional[ToolResult] = None
+    final_answer: str = ""
+    success: bool = False
+    policy: str = ""
+    provider: str = ""
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    schema_tokens: int = 0
+    decision_latency_ms: int = 0
+    tool_latency_ms: int = 0
     total_cost: float = 0.0
     total_latency_ms: int = 0
