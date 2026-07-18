@@ -142,6 +142,14 @@ def _parse_decision(
         return _error_decision(
             "invalid_model_output", model_client, exposed_tools, reply
         )
+    if action is Action.DIRECT_ANSWER and not answer.strip():
+        return _error_decision(
+            "invalid_model_output", model_client, exposed_tools, reply
+        )
+    if action in (Action.REQUEST_INFO, Action.CANNOT_ANSWER) and not reason.strip():
+        return _error_decision(
+            "invalid_model_output", model_client, exposed_tools, reply
+        )
     if not isinstance(arguments, dict):
         return _error_decision(
             "invalid_model_output", model_client, exposed_tools, reply

@@ -1,7 +1,7 @@
 import pytest
 
 from nuc_router.policies import AlwaysCallPolicy, NeverCallPolicy, PromptGatePolicy
-from nuc_router.providers import ModelReply, ModelRequestError
+from nuc_router.providers import MockModelClient, ModelReply, ModelRequestError
 from nuc_router.schemas import Action, ToolProfile
 
 
@@ -125,6 +125,27 @@ def test_prompt_gate_documents_actions_and_compact_tools(default_tools):
     assert '"name":"weather_lookup"' in user_prompt
     assert '"description":"Look up weather"' in user_prompt
     assert "hello" in user_prompt
+
+
+def test_mock_prompt_gate_routes_from_task_not_tool_descriptions(default_tools):
+    decision = PromptGatePolicy(MockModelClient()).decide(
+        "请介绍一下你自己", default_tools
+    )
+    assert decision.action is Action.DIRECT_ANSWER
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"action":"direct_answer"}',
+        '{"action":"request_info"}',
+        '{"action":"cannot_answer"}',
+    ],
+)
+def test_prompt_gate_rejects_actions_missing_required_text(default_tools, text):
+    decision = PromptGatePolicy(StubModel(text)).decide("test", default_tools)
+    assert decision.action is Action.CANNOT_ANSWER
+    assert decision.error_code == "invalid_model_output"
 
 
 def test_always_call_accepts_only_a_known_tool_call(default_tools):

@@ -40,7 +40,8 @@ class MockModelClient:
 
     def complete(self, system_prompt: str, user_prompt: str) -> ModelReply:
         del system_prompt
-        task = user_prompt.lower()
+        task_text = _routing_task(user_prompt)
+        task = task_text.lower()
         if any(keyword in task for keyword in ("中奖号码", "彩票", "predict the future")):
             payload = {"action": "cannot_answer", "reason": "无法可靠回答该问题"}
         elif "订单" in task and not re.search(r"\b[a-z]{0,3}-?\d{3,}\b", task):
@@ -49,7 +50,7 @@ class MockModelClient:
             payload = {
                 "action": "tool_call",
                 "tool_name": "weather_lookup",
-                "arguments": {"city": _extract_city(user_prompt)},
+                "arguments": {"city": _extract_city(task_text)},
                 "reason": "需要查询实时天气",
             }
         elif "订单" in task:
@@ -139,6 +140,16 @@ def _extract_city(task: str) -> str:
         if city in task:
             return city
     return "北京"
+
+
+def _routing_task(user_prompt: str) -> str:
+    try:
+        payload = json.loads(user_prompt)
+    except (json.JSONDecodeError, TypeError):
+        return user_prompt
+    if isinstance(payload, dict) and isinstance(payload.get("task"), str):
+        return payload["task"]
+    return user_prompt
 
 
 def _token_count(value) -> int:
