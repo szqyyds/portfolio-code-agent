@@ -48,6 +48,23 @@ def test_agent_does_not_execute_tool_for_request_info():
     assert trace.final_answer
 
 
+def test_agent_records_dataset_and_original_task():
+    original_task = "查询订单 ORD-1001"
+
+    trace = agent_with(Action.REQUEST_INFO).run(
+        "case-attribution", original_task, dataset_id="p1-smoke"
+    )
+
+    assert trace.dataset_id == "p1-smoke"
+    assert trace.task == original_task
+
+
+def test_agent_dataset_id_defaults_to_empty_string():
+    trace = agent_with(Action.REQUEST_INFO).run("case-default-dataset", "查订单")
+
+    assert trace.dataset_id == ""
+
+
 def test_agent_copies_decision_metadata_and_counts_exposed_schemas():
     policy = FixedPolicy(
         Decision(

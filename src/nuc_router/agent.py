@@ -14,7 +14,9 @@ class NUCRouterAgent:
         self._registry = registry
         self._policy = policy
 
-    def run(self, task_id: str, task: str) -> RunTrace:
+    def run(
+        self, task_id: str, task: str, *, dataset_id: str = ""
+    ) -> RunTrace:
         profiles = self._registry.profiles()
         profiles_by_name = {profile.name: profile for profile in profiles}
 
@@ -38,6 +40,8 @@ class NUCRouterAgent:
         return RunTrace(
             task_id=task_id,
             decision=decision,
+            dataset_id=dataset_id,
+            task=task,
             tool_result=tool_result,
             final_answer=_final_answer(decision, tool_result),
             success=_succeeded(decision, tool_result),

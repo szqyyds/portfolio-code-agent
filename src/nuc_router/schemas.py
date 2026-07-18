@@ -65,6 +65,8 @@ class ToolResult:
 class RunTrace:
     task_id: str
     decision: Decision
+    dataset_id: str = ""
+    task: str = ""
     tool_result: Optional[ToolResult] = None
     final_answer: str = ""
     success: bool = False

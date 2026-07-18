@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -22,6 +23,8 @@ def sample_trace():
     return RunTrace(
         task_id="案例-1",
         decision=decision,
+        dataset_id="p1-smoke",
+        task="计算 6 * 7",
         tool_result=ToolResult(ok=True, output={"value": 42}),
         final_answer="工具计算结果为 42",
         success=True,
@@ -43,14 +46,51 @@ def test_jsonl_trace_round_trip(tmp_path, sample_trace):
 
     assert load_traces(path) == [sample_trace]
     assert len(path.read_text(encoding="utf-8").splitlines()) == 1
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["dataset_id"] == "p1-smoke"
+    assert payload["task"] == "计算 6 * 7"
 
 
-def test_trace_file_does_not_contain_api_key(tmp_path, sample_trace):
+def test_trace_writer_redacts_nested_secrets_without_mutating_trace(
+    tmp_path, sample_trace
+):
     path = tmp_path / "run.jsonl"
+    secret_arguments = {
+        "request": {
+            "apiKey": "plain-api-value-123",
+            "auth_token": "plain-token-value-456",
+        }
+    }
+    secret_output = {
+        "nested": {
+            "client-secret": "plain-client-value-789",
+            "password": "plain-password-value-012",
+            "message": "Bearer sk-project-secret-345",
+            "items": ["safe", "sk-list-secret-678"],
+            "lookup": {"sk-map-secret-901": "credential label"},
+        },
+        "input_tokens": 19,
+    }
+    secret_trace = replace(
+        sample_trace,
+        decision=replace(sample_trace.decision, arguments=secret_arguments),
+        tool_result=ToolResult(ok=True, output=secret_output),
+    )
 
-    JsonlTraceWriter(path).append(sample_trace)
+    JsonlTraceWriter(path).append(secret_trace)
 
-    assert "DEEPSEEK_API_KEY" not in path.read_text(encoding="utf-8")
+    persisted = path.read_text(encoding="utf-8")
+    assert "plain-api-value-123" not in persisted
+    assert "plain-token-value-456" not in persisted
+    assert "plain-client-value-789" not in persisted
+    assert "plain-password-value-012" not in persisted
+    assert "sk-project-secret-345" not in persisted
+    assert "sk-list-secret-678" not in persisted
+    assert "sk-map-secret-901" not in persisted
+    assert "[REDACTED]" in persisted
+    assert json.loads(persisted)["tool_result"]["output"]["input_tokens"] == 19
+    assert secret_trace.decision.arguments == secret_arguments
+    assert secret_trace.tool_result.output == secret_output
 
 
 def test_writer_appends_one_versioned_object_per_line(tmp_path, sample_trace):

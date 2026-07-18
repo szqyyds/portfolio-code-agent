@@ -1,6 +1,7 @@
 """Stable JSONL persistence for NUC-Router run traces."""
 
 import json
+import re
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from pathlib import Path
@@ -10,6 +11,10 @@ from .schemas import Action, Decision, RunTrace, ToolResult
 
 
 TRACE_VERSION = "1.0"
+REDACTION_MARKER = "[REDACTED]"
+_API_KEY_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+", re.IGNORECASE
+)
 
 
 class JsonlTraceWriter:
@@ -17,7 +22,7 @@ class JsonlTraceWriter:
         self._path = Path(path)
 
     def append(self, trace: RunTrace) -> None:
-        payload = _to_json_value(trace)
+        payload = _redact(_to_json_value(trace))
         payload = {"trace_version": TRACE_VERSION, **payload}
         with self._path.open("a", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
@@ -55,6 +60,45 @@ def _to_json_value(value):
     return value
 
 
+def _redact(value):
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            redacted_key = (
+                _redact_string(key) if isinstance(key, str) else key
+            )
+            redacted[redacted_key] = (
+                REDACTION_MARKER
+                if _is_sensitive_key(key)
+                else _redact(item)
+            )
+        return redacted
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, str):
+        return _redact_string(value)
+    return value
+
+
+def _redact_string(value: str) -> str:
+    return _API_KEY_PATTERN.sub(REDACTION_MARKER, value)
+
+
+def _is_sensitive_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    return (
+        "apikey" in normalized
+        or "authorization" in normalized
+        or "password" in normalized
+        or "secret" in normalized
+        or normalized == "token"
+        or normalized.startswith("token")
+        or normalized.endswith("token")
+    )
+
+
 def _run_trace_from_dict(payload: Dict[str, object]) -> RunTrace:
     values = dict(payload)
     decision_payload = values.get("decision")
@@ -83,4 +127,9 @@ def _decision_from_dict(payload: Dict[str, object]) -> Decision:
     return Decision(**values)
 
 
-__all__ = ["JsonlTraceWriter", "TRACE_VERSION", "load_traces"]
+__all__ = [
+    "JsonlTraceWriter",
+    "REDACTION_MARKER",
+    "TRACE_VERSION",
+    "load_traces",
+]
