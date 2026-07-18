@@ -73,6 +73,57 @@ def test_invalid_provider_returns_actionable_error(capsys):
     assert "mock" in captured.err
 
 
+def test_ask_deepseek_without_api_key_returns_actionable_error(monkeypatch, capsys):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    code = main(["ask", "hello", "--provider", "deepseek"])
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "DEEPSEEK_API_KEY" in captured.err
+    assert "mock" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_compare_missing_report_returns_actionable_error(tmp_path, capsys):
+    missing_report = tmp_path / "missing.report.json"
+
+    code = main(["compare", str(missing_report)])
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "error:" in captured.err
+    assert str(missing_report) in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_compare_malformed_report_returns_actionable_error(tmp_path, capsys):
+    malformed_report = tmp_path / "malformed.report.json"
+    malformed_report.write_text("{not valid JSON", encoding="utf-8")
+
+    code = main(["compare", str(malformed_report)])
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "error:" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_demo_trace_write_failure_returns_actionable_error(tmp_path, capsys):
+    trace_directory = tmp_path / "trace-target"
+    trace_directory.mkdir()
+    stdout = StringIO()
+    stdin = StringIO("/trace {0}\n计算 6 * 7\n".format(trace_directory))
+
+    code = main(["demo", "--provider", "mock"], stdin=stdin, stdout=stdout)
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "error:" in captured.err
+    assert str(trace_directory) in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_product_packaging_exposes_nuc_router_command():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
