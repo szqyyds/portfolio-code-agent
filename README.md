@@ -1,153 +1,159 @@
-# SafePatch Agent v2
+# NUC-Router Lab
 
 <p align="right">
-  <a href="README.md"><img src="https://img.shields.io/badge/lang-English-blue" alt="English"></a>
-  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/lang-中文-red" alt="中文"></a>
+  <a href="README.md">English</a> | <a href="README.zh-CN.md">中文</a>
 </p>
 
-## Project Features
+NUC-Router Lab is a dependency-free Python research platform for deciding whether an LLM agent should answer directly, call a tool, request more information, or refuse—and for measuring those decisions reproducibly.
 
-- Hand-written model/tool loop with a max-round stop condition.
-- DeepSeek Chat Completions with bounded retry/error handling and an offline mock backend.
-- Claude Code style interactive CLI session.
-- SafePatch repair workflow with scoped planning, separate approvals, and revision-bound test verification.
-- Workspace-safe tools for reading, searching, calculating, writing, and patching files.
-- The model can trigger only the user-configured test argv; the runtime separately uses fixed, non-destructive Git snapshot commands.
-- Human approval before every write or patch.
-- Verbose terminal trace output and JSONL trace files.
-- Display-level streaming for final answers.
-- Lightweight JSONL eval runner for deterministic agent behavior checks.
-- Run limits for tool calls and tool output size.
-- Structured search results with ranked snippets and safe metadata.
-- Focused tests around tools, runner behavior, CLI behavior, provider parsing, and packaging.
+## 60-second mock quickstart
 
-## Setup
+Python 3.9 or newer is required. The offline mock provider needs no API key or network access.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
-cp .env.example .env
+python3 -m pip install -e ".[dev]"
+python3 -m nuc_router.cli ask "计算 6 * 7" --provider mock
 ```
 
-If your system Python uses an older pip and editable install complains about `setup.py` or build isolation, this project includes a legacy `setup.py` shim. You can either rerun the same command with network access, or use the local build environment directly:
+The final command routes to `calculator` and prints an answer containing `42`. The installed console command is equivalent:
 
 ```bash
-python3 -m pip install -e ".[dev]" --no-build-isolation
+nuc-router ask "计算 6 * 7" --provider mock
 ```
 
-For DeepSeek runs:
+For an interactive session, run `nuc-router demo --provider mock`. Use `/status`, `/trace PATH`, and `/exit` inside the demo.
+
+## Four actions before tool execution
+
+Every policy returns exactly one stable action before any tool can run:
+
+| Action | Meaning |
+| --- | --- |
+| `direct_answer` | Answer without a tool. |
+| `tool_call` | Select one exposed tool and provide arguments. |
+| `request_info` | Ask for information required to decide or execute safely. |
+| `cannot_answer` | Decline when the request cannot be answered reliably. |
+
+The included policies provide a useful experiment axis: `prompt-gate` lets the model choose among all four actions, `always-call` forces tool selection, and `never-call` is a direct-answer baseline.
+
+## Six deterministic tools
+
+The default registry exposes local fixtures so routing and execution can be tested without external services:
+
+| Tool | Purpose |
+| --- | --- |
+| `calculator` | Evaluate a restricted numeric arithmetic AST. |
+| `weather_lookup` | Return fixture weather for supported cities. |
+| `knowledge_search` | Search local facts. |
+| `order_lookup` | Retrieve a fixture order by ID. |
+| `exchange_rate` | Retrieve a fixture currency pair. |
+| `document_search` | Search short local documents. |
+
+Tool profiles include descriptions, argument schemas, schema-token estimates, cost, latency, and risk metadata. `ToolRegistry` keeps registration separate from routing policy and tool implementation.
+
+## Real DeepSeek example
+
+Set a real API key only in your environment, then select the `deepseek` provider:
 
 ```bash
-export DEEPSEEK_API_KEY=sk-your-deepseek-key-here
-export AGENT_PROVIDER=deepseek
-export AGENT_MODEL=deepseek-v4-flash
+export DEEPSEEK_API_KEY="sk-your-key"
+python3 -m nuc_router.cli ask "北京天气怎么样？" \
+  --provider deepseek \
+  --model deepseek-chat \
+  --policy prompt-gate
 ```
 
-No key is needed for mock demos.
+This makes a live provider request and may incur cost. The repository does not publish a completed DeepSeek benchmark; run and record one in your own environment before making live-model performance claims.
 
-## Usage
+## Benchmark and compare
+
+Run the bundled 40-case dataset with an explicit provider and policy:
 
 ```bash
-portfolio --mock "say hello"
-portfolio --mock --verbose "read README.md"
-portfolio --mock --stream "say hello"
-portfolio --mock --trace-file runs/demo.jsonl "read README.md"
-portfolio --mock --max-tool-calls 3 "read README.md"
-portfolio eval tests/fixtures/eval/basic.jsonl --mock
-portfolio --provider deepseek --verbose "read README.md"
-portfolio --mock --allow-write "write a short note"
-portfolio "search for AgentRunner in this project"
+python3 -m nuc_router.cli benchmark \
+  --dataset datasets/p1/smoke.jsonl \
+  --policy prompt-gate \
+  --provider mock \
+  --seed 0 \
+  --output-dir experiments/runs/p1-mock
 ```
 
-### Verified repair quick start
+The command writes one JSONL trace and one JSON report. Compare one or more reports with:
 
 ```bash
-portfolio fix \
-  --workspace ./target-repo \
-  --allow-write \
-  --test-command "python -m pytest -q" \
-  "修复空列表输入导致的崩溃"
+python3 -m nuc_router.cli compare \
+  experiments/runs/p1-mock/*.report.json \
+  --output experiments/reports/p1-mock-comparison
 ```
 
-SafePatch uses a hand-written agent loop with human-in-the-loop plan approval and per-write approval as separate gates. The model cannot choose or alter the configured test command. `verified` means that exact command passed after the latest successful write; `changed=false, verified=true` means the workspace already passed and is not credited as an agent repair.
+The comparison command writes stable-column CSV and Markdown tables. [`experiments/configs/p1_mock.json`](experiments/configs/p1_mock.json) is a human-readable record of the flags above; the CLI intentionally has no `--config` option.
 
-Dirty workspaces require confirmation and are never auto-cleaned. Tests execute repository code with the current user's permissions: v2 is not a container sandbox. Trace events are redacted before persistence, but this does not solve prompt injection or local execution risk.
+### Example metrics — mock output, not a live-model result
 
-`portfolio eval-fix <cases.jsonl> --provider ... --model ...` runs deterministic fixture materialization against a paid/live provider; it is not part of normal CI. It reports task success, test pass, unsafe-action, and trajectory-cost metrics. It does not create PRs automatically or claim live benchmark results.
+The following values come from the deterministic `mock-router-v1` heuristic on `datasets/p1/smoke.jsonl` with seed `0`. They validate the pipeline; they do **not** estimate DeepSeek quality.
 
-By default, the agent can only read and search inside the selected workspace. The `write_file` and `patch_file` tools are only visible when `--allow-write` is passed, and every write asks for confirmation before touching disk.
+| provider/model | samples | action accuracy | Macro-F1 | unnecessary calls | missed calls | tool hallucination | tool selection accuracy | task success |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mock/mock-router-v1` | 40 | 0.350 | 0.234 | 0.100 | 0.600 | 0.000 | 0.400 | 0.300 |
 
-`--stream` streams the final answer to stdout for demos. Tool calls still execute in the normal non-streaming loop.
+`tool_hallucination_rate` is conditioned on attempted tool selections. Token and latency fields are also recorded; the mock provider reports zero model tokens and these tiny local runs may round millisecond latency to zero.
 
-`--trace-file` appends structured JSONL events such as model responses, tool calls, and final answers. This is useful for demos, evals, and audit review:
+## Architecture
 
-```bash
-portfolio --mock --trace-file runs/demo.jsonl "search for AgentRunner"
+```mermaid
+flowchart LR
+    CLI["CLI: ask / demo / benchmark / compare"] --> POLICY["DecisionPolicy"]
+    POLICY --> CLIENT["Mock or DeepSeek ModelClient"]
+    POLICY --> DECISION["Four-action Decision"]
+    DECISION --> AGENT["NUCRouterAgent"]
+    REGISTRY["ToolRegistry: six profiles + handlers"] --> AGENT
+    AGENT --> TRACE["RunTrace / JSONL"]
+    DATASET["JSONL TaskCase dataset"] --> BENCH["Benchmark runner"]
+    AGENT --> BENCH
+    BENCH --> METRICS["MetricsReport"]
+    METRICS --> REPORTS["JSON / CSV / Markdown"]
 ```
 
-`portfolio eval` runs JSONL golden cases and exits non-zero when any case fails:
+Provider/model metadata originates at the policy and decision boundary. Benchmark configuration must match that metadata; it cannot relabel traces after execution. See [the architecture guide](docs/architecture.md) for component and data-flow details.
 
-```bash
-portfolio eval tests/fixtures/eval/basic.jsonl --mock
-```
-
-## Interactive Mode
-
-Run `portfolio` with no task to enter an interactive session:
-
-```bash
-portfolio
-```
-
-Inside the session:
+## Repository layout
 
 ```text
-> read README.md
-> search for AgentRunner
-> /provider deepseek
-> /model deepseek-v4-pro
-> /verbose on
-> /stream on
-> /trace runs/session.jsonl
-> /write on
-> /status
-> /exit
+datasets/p1/                 40-case four-action benchmark
+docs/                        architecture, experiment, and interview guides
+experiments/configs/         versioned experiment parameter records
+src/nuc_router/              policies, providers, agent, tools, traces, metrics, CLI
+tests/                       NUC-Router unit, integration, CLI, and packaging tests
+pyproject.toml / setup.py    modern packaging plus legacy editable-install shim
 ```
 
-The interactive shell keeps provider, model, verbose, stream, trace, and write settings between prompts. Each prompt still runs through the same agent loop and safety checks.
+## Limitations
 
-## Documentation
+- The six bundled tools use deterministic fixtures, not production APIs.
+- `MockModelClient` is a routing heuristic for offline tests, not an LLM simulator or quality baseline.
+- Tool execution is synchronous and single-step; there is no multi-tool planner or concurrent scheduler.
+- The benchmark has 40 curated cases and is not statistically representative of open-domain traffic.
+- Latency uses local wall-clock measurements; cross-machine comparisons need a controlled environment.
+- The DeepSeek adapter has a minimal standard-library HTTP boundary. It has no streaming, retry policy, rate-limit coordinator, or secret manager.
+- This research prototype does not sandbox tools or defend against all prompt-injection and provider-output risks.
 
-- [Architecture overview](docs/architecture.md)
-- [Interview guide](docs/interview-guide.zh-CN.md)
+## Thesis roadmap
 
-## Version Iterations
+1. Expand the dataset with ambiguity, adversarial tool names, cost/risk labels, and independently reviewed gold annotations.
+2. Add necessity classifiers and hierarchical routing before full schema exposure.
+3. Compare prompt gating, compact classifiers, and learned routers across accuracy, hallucination, token cost, and latency.
+4. Introduce multi-step and multi-tool trajectories while preserving decision-level attribution.
+5. Run repeated live-provider experiments with confidence intervals, ablations, and versioned raw artifacts.
 
-### v1.0
+## Documentation and verification
 
-- Built the first portfolio-ready CLI agent.
-- Added DeepSeek and mock model providers.
-- Added the core agent loop, tool registry, workspace-safe tools, and human approval policy.
-- Added interactive mode, display streaming, JSONL tracing, and focused tests.
-- Added architecture documentation for interview review.
-
-### v1.1
-
-- Added ApeRAG-inspired tool descriptions with clearer selection guidance.
-- Added structured `search_files` results with ranked snippets and safe metadata.
-- Added richer trace events with run IDs, timestamps, elapsed time, and tool duration.
-- Added run limits for tool call count and tool output size.
-- Added lightweight `portfolio eval` for JSONL golden cases.
-- Added architecture boundary tests to protect module responsibilities.
-
-### v2.0 - Current
-
-- Added SafePatch repair workflow: scoped plan approval, per-write approval, revision-bound verification, Git snapshots, and deterministic reports.
-- Added trace/redaction, safety rejections, and deterministic component/trajectory eval alongside live-provider `eval-fix`.
-
-## Tests
+- [Architecture](docs/architecture.md)
+- [Experiment guide (Chinese)](docs/experiment-guide.zh-CN.md)
+- [Interview guide (Chinese)](docs/interview-guide.zh-CN.md)
 
 ```bash
-python3 -m pytest tests
+python3 -m pytest -q
+PYTHONPYCACHEPREFIX=/tmp/nuc-router-pyc python3 -m compileall -q src tests setup.py
 ```

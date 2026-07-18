@@ -1,2 +1,0 @@
-{"name":"hello","task":"say hello","mock":true,"expect_contains":"Mock answer: say hello"}
-{"name":"readme-read","task":"read README.md","mock":true,"expect_tool_calls":["read_file"],"expect_contains":"Mock answer based on tool output"}

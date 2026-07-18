@@ -1,49 +1,89 @@
-# SafePatch Agent v2 Architecture
+# NUC-Router Lab architecture
 
-SafePatch Agent is a compact local repair agent whose control flow and safety decisions remain inspectable. The ordinary one-shot CLI and REPL still use the original `AgentRunner`/tool loop; `portfolio fix` adds a repair-specific workflow around that loop.
+NUC-Router Lab separates the decision to use a tool from tool execution and evaluation. The central artifact is a single immutable `Decision`: one of four actions, optional tool arguments, exposed-tool names, provider/model identity, token counts, and any routing error.
 
-## v2 Repair Flow
+## Runtime data flow
 
 ```mermaid
-flowchart LR
-    CLI["CLI"] --> FIX["portfolio fix"]
-    CLI --> DIRECT["one-shot / REPL"]
-    FIX --> FW["FixWorkflow"]
-    FW --> AR["AgentRunner"]
-    DIRECT --> AR
-    AR <--> MC["ModelClient"]
-    AR --> CT["Restricted coding tools"]
-    CT --> FS["FixRunState: approved paths + revision"]
-    CT --> PG["Plan / write capability gates"]
-    CT --> TG["Configured test argv + test approval"]
-    TG --> PR["RestrictedProcessRunner"]
-    PR --> FS
-    FS --> VB["Revision-bound verification"]
-    VB --> RR["FixRunReport"]
-    RR --> TR["Redacted trace / deterministic eval"]
+sequenceDiagram
+    participant U as User / TaskCase
+    participant C as CLI or Benchmark
+    participant A as NUCRouterAgent
+    participant P as DecisionPolicy
+    participant M as ModelClient
+    participant R as ToolRegistry
+    participant T as RunTrace
+
+    U->>C: task text
+    C->>A: run(task_id, task, dataset_id)
+    A->>R: profiles()
+    A->>P: decide(task, profiles)
+    P->>M: complete(system prompt, compact tools)
+    M-->>P: JSON ModelReply
+    P-->>A: validated four-action Decision
+    opt action == tool_call
+        A->>R: execute(tool_name, arguments)
+        R-->>A: ToolResult
+    end
+    A-->>T: decision + result + timing + metadata
+    T-->>C: immutable RunTrace
 ```
 
-`FixWorkflow` snapshots Git state, handles dirty-workspace confirmation, assembles scoped coding tools, and turns the final run state into a deterministic report. `AgentRunner` remains the hand-written model/tool loop: it sends normalized requests to a `ModelClient`, executes returned calls through the registry, records trace events, and stops on a permitted final response or the round budget.
+`PromptGatePolicy` permits all four actions. `AlwaysCallPolicy` uses the same model boundary but rejects a non-tool response. `NeverCallPolicy` is a model-free baseline that returns `direct_answer`. A hallucinated tool is converted into a structured `cannot_answer` decision with `error_code="tool_hallucination"`; the unregistered tool never reaches execution.
 
-## Runtime Gates, Not Prompt Promises
+## Components and responsibilities
 
-The system prompt tells the model how to collaborate, but prompts are not authorization. Runtime capability gates enforce the relevant boundaries:
+| Module | Responsibility |
+| --- | --- |
+| `schemas.py` | Immutable actions, decisions, cases, tool profiles/results, and traces. |
+| `providers.py` | `ModelClient` protocol, deterministic mock, and minimal DeepSeek HTTP adapter. |
+| `policies.py` | Prompts, JSON validation, four-action policy variants, authoritative provider/model metadata. |
+| `registry.py` | Deterministic tool registration, profile listing, dispatch, and normalized errors. |
+| `tools.py` | Six pure fixture handlers, including restricted arithmetic evaluation. |
+| `agent.py` | Exactly one routing decision, optional one-tool execution, success and latency attribution. |
+| `trace.py` | Stable JSONL serialization, append, load, and validation. |
+| `datasets.py` | JSONL case loading and gold-data validation. |
+| `metrics.py` | Alignment by case ID and objective aggregate metrics. |
+| `benchmark.py` | Seeded runs, artifacts, report comparison, and stable CSV/Markdown output. |
+| `cli.py` | `ask`, `demo`, `benchmark`, and `compare` user interfaces. |
 
-- Plan approval scopes exact relative paths before a write is permitted.
-- `--allow-write` and per-write approval separately gate `write_file` and `patch_file`.
-- The user supplies the test argv; the model can call the configured test tool but cannot choose or alter its command.
-- Test execution requires its own approval gate.
+These boundaries intentionally avoid an agent framework. Each protocol and data object can be tested directly, and the dependency flow stays one-way: provider and tool adapters do not know about the CLI or benchmark.
 
-`FixRunState` records approved paths and increments a write revision only after a successful content change. A revision is verified only when the configured test command succeeds after that latest revision. This prevents a final text claim from substituting for evidence.
+## Metadata and reproducibility
 
-## Safety Boundary And Audit Data
+Provider/model labels originate at `ModelClient`, are exposed by `DecisionPolicy`, copied into `Decision`, and then attributed by `NUCRouterAgent` to `RunTrace`. `BenchmarkConfig` retains the same labels for deterministic run IDs and reports, but validation rejects a mismatch with the policy. The benchmark does not rewrite trace metadata; this prevents a configuration label from disguising the client that actually produced a decision.
 
-Workspace tools reject paths outside the selected root and block sensitive directories. `patch_file` requires one exact old-text match. Dirty repositories require explicit confirmation and are never auto-cleaned. Git status/diff snapshots and report fields make the final workspace state inspectable.
+A run ID includes dataset ID, policy, provider, model, seed, and optional limit. Case order uses a local seeded `random.Random`. Repeating the same configuration replaces its trace file instead of appending duplicate samples. Evaluation requires one and only one trace for every selected case.
 
-`TraceLogger` records model, tool, test, and summary events. Trace payloads are redacted before persistence, so JSONL can support debugging, audit review, and deterministic trajectory evaluation without treating raw trace storage as a secret-safe channel.
+## Metrics semantics
 
-The test command executes repository code with the current user's permissions. SafePatch v2 is **not** a container sandbox, does not eliminate prompt injection, and does not create pull requests autonomously. The v2.1 direction is isolated worktrees plus containerized or otherwise constrained execution for untrusted repositories.
+- Action accuracy and four-class Macro-F1 cover `direct_answer`, `tool_call`, `request_info`, and `cannot_answer`.
+- Unnecessary-call rate is conditioned on gold non-tool cases.
+- Missed-call and tool-selection accuracy are conditioned on gold tool cases.
+- Tool-hallucination rate is conditioned on attempted tool selections: `tool_call` decisions or `tool_hallucination` errors. Zero attempts yields `0.0`.
+- Task success requires a successful trace, the gold action, and—for tool cases—the gold tool.
+- Schema exposure, model input/output tokens, decision latency, tool latency, and total latency are averaged over all aligned samples.
 
-## Evaluation
+The mock client reports zero model tokens. Local operations can complete below the integer-millisecond clock resolution. Those zeros describe the adapter and measurement resolution, not a free or zero-latency live model.
 
-`portfolio eval` keeps lightweight component/golden checks. `portfolio eval-fix` materializes versioned Git fixtures, protects initial forbidden-path snapshots (including the CANARY), runs the repair workflow, and reports task success, test pass, unsafe-action, and trajectory-cost metrics. Live-provider evaluation is intentionally separate from normal CI.
+## Benchmark artifacts
+
+```mermaid
+flowchart TD
+    CASES["JSONL TaskCase dataset"] --> ORDER["seeded order + optional limit"]
+    ORDER --> RUNS["NUCRouterAgent runs"]
+    RUNS --> JSONL["run_id.traces.jsonl"]
+    RUNS --> EVAL["MetricsReport"]
+    EVAL --> JSON["run_id.report.json"]
+    JSON --> COMPARE["compare_reports"]
+    COMPARE --> CSV["comparison.csv"]
+    COMPARE --> MD["comparison.md"]
+```
+
+`experiments/configs/p1_mock.json` records a reference parameter set for humans and external automation. It is not consumed by the CLI; the supported interface uses explicit flags so documented commands match executable behavior.
+
+## Trust boundary and limitations
+
+The mock tools are local deterministic fixtures. The DeepSeek adapter sends the policy prompt and tool descriptions to a remote API and trusts the response only after strict JSON/action/field validation. It catches transport and response-shape failures and converts them to model request errors, but it does not implement retries, streaming, rate-limit coordination, or provider observability.
+
+This MVP is not a sandbox. Registering a new handler gives that Python function the process's permissions. Production use needs constrained execution, authentication, secret management, timeouts, rate limits, provider retries, stronger schema validation, and monitoring. The 40-case dataset is an integration benchmark, not proof of generalization.

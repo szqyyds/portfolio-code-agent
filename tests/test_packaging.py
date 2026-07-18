@@ -22,3 +22,7 @@ def test_project_metadata_matches_nuc_router_product() -> None:
     assert 'version = "0.1.0"' in pyproject
     assert 'nuc-router = "nuc_router.cli:main"' in pyproject
     assert "portfolio" not in pyproject
+
+
+def test_legacy_package_is_absent() -> None:
+    assert not (ROOT / "src" / "portfolio_agent").exists()

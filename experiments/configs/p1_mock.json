@@ -1,0 +1,10 @@
+{
+  "dataset": "datasets/p1/smoke.jsonl",
+  "policy": "prompt-gate",
+  "provider": "mock",
+  "model": "mock-router-v1",
+  "seed": 0,
+  "limit": null,
+  "output_dir": "experiments/runs/p1-mock",
+  "note": "Reference record only; pass these values as explicit CLI flags. The CLI has no --config option."
+}
