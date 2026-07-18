@@ -61,8 +61,19 @@ def test_never_call_always_answers_directly(default_tools):
     policy = NeverCallPolicy()
     decision = policy.decide("北京天气", default_tools)
     assert policy.name == "never_call"
+    assert (policy.provider, policy.model) == ("builtin", "never-call")
     assert decision.action is Action.DIRECT_ANSWER
     assert decision.exposed_tools == ()
+    assert (decision.provider, decision.model) == ("builtin", "never-call")
+
+
+def test_never_call_accepts_explicit_provider_and_model(default_tools):
+    policy = NeverCallPolicy(provider="local", model="fixed-answer")
+
+    decision = policy.decide("hello", default_tools)
+
+    assert (policy.provider, policy.model) == ("local", "fixed-answer")
+    assert (decision.provider, decision.model) == ("local", "fixed-answer")
 
 
 def test_prompt_gate_parses_json_decision_and_preserves_metadata(default_tools):
@@ -71,6 +82,7 @@ def test_prompt_gate_parses_json_decision_and_preserves_metadata(default_tools):
     decision = policy.decide("查询订单", default_tools)
 
     assert policy.name == "prompt_gate"
+    assert (policy.provider, policy.model) == ("stub-provider", "stub-model")
     assert decision.action is Action.REQUEST_INFO
     assert decision.reason == "缺少订单号"
     assert decision.exposed_tools == ("weather_lookup", "order_lookup")
@@ -157,6 +169,7 @@ def test_always_call_accepts_only_a_known_tool_call(default_tools):
     decision = policy.decide("北京天气", default_tools)
 
     assert policy.name == "always_call"
+    assert (policy.provider, policy.model) == ("stub-provider", "stub-model")
     assert decision.action is Action.TOOL_CALL
     assert decision.tool_name == "weather_lookup"
     assert decision.arguments == {"city": "北京"}

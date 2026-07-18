@@ -93,6 +93,12 @@ def evaluate(
         trace.decision.error_code == "tool_hallucination"
         for trace in aligned_traces
     )
+    # The rate is conditioned on attempted tool selections, not all samples.
+    tool_selection_attempts = sum(
+        trace.decision.action is Action.TOOL_CALL
+        or trace.decision.error_code == "tool_hallucination"
+        for trace in aligned_traces
+    )
     task_successes = sum(
         _task_succeeded(case, trace)
         for case, trace in zip(ordered_cases, aligned_traces)
@@ -106,7 +112,9 @@ def evaluate(
             unnecessary_calls, len(gold_non_tool_cases)
         ),
         missed_call_rate=_rate(missed_calls, len(gold_tool_cases)),
-        tool_hallucination_rate=_rate(hallucinations, sample_count),
+        tool_hallucination_rate=_rate(
+            hallucinations, tool_selection_attempts
+        ),
         tool_selection_accuracy=_rate(correct_tools, len(gold_tool_cases)),
         task_success_rate=_rate(task_successes, sample_count),
         avg_schema_tokens=_average(
@@ -134,11 +142,12 @@ def _index_traces(
     cases: Sequence[TaskCase], traces: Sequence[RunTrace]
 ) -> Dict[str, RunTrace]:
     case_ids = [case.id for case in cases]
-    if len(set(case_ids)) != len(case_ids):
+    case_id_set = set(case_ids)
+    if len(case_id_set) != len(case_ids):
         raise ValueError("case ids must be unique")
     trace_by_id = {}
     for trace in traces:
-        if trace.task_id not in set(case_ids):
+        if trace.task_id not in case_id_set:
             raise ValueError("trace has unknown task id: {0}".format(trace.task_id))
         if trace.task_id in trace_by_id:
             raise ValueError(

@@ -2,17 +2,23 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from nuc_router.benchmark import (
     BenchmarkConfig,
     compare_reports,
     run_benchmark,
 )
+from nuc_router.policies import PromptGatePolicy
+from nuc_router.providers import MockModelClient
 from nuc_router.schemas import Action, Decision
 from nuc_router.trace import load_traces
 
 
 class ExactPolicy:
     name = "exact-policy"
+    provider = "stub-provider"
+    model = "stub-model"
 
     def decide(self, task, tools):
         del tools
@@ -22,8 +28,15 @@ class ExactPolicy:
                 tool_name="calculator",
                 arguments={"expression": "6 * 7"},
                 exposed_tools=("calculator",),
+                provider=self.provider,
+                model=self.model,
             )
-        return Decision(action=Action.DIRECT_ANSWER, answer="hello")
+        return Decision(
+            action=Action.DIRECT_ANSWER,
+            answer="hello",
+            provider=self.provider,
+            model=self.model,
+        )
 
 
 def write_dataset(path):
@@ -106,6 +119,55 @@ def test_rerunning_same_config_replaces_trace_instead_of_appending(tmp_path):
     assert first.run_id == second.run_id
     assert first_order == second_order
     assert len(second_order) == 2
+
+
+def test_run_benchmark_uses_prompt_gate_decision_metadata_end_to_end(tmp_path):
+    dataset_path = tmp_path / "direct.jsonl"
+    dataset_path.write_text(
+        json.dumps(
+            {
+                "id": "direct",
+                "query": "Say hello.",
+                "gold_action": "direct_answer",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = BenchmarkConfig(
+        dataset_path=dataset_path,
+        policy=PromptGatePolicy(MockModelClient()),
+        provider="mock",
+        model="mock-router-v1",
+        seed=0,
+        run_dir=tmp_path / "runs",
+    )
+
+    report = run_benchmark(config)
+
+    trace = load_traces(report.trace_path)[0]
+    assert report.metrics.task_success_rate == 1.0
+    assert (trace.provider, trace.model) == ("mock", "mock-router-v1")
+    assert (trace.decision.provider, trace.decision.model) == (
+        "mock",
+        "mock-router-v1",
+    )
+
+
+def test_run_benchmark_rejects_config_policy_metadata_mismatch(tmp_path):
+    dataset_path = tmp_path / "smoke.jsonl"
+    write_dataset(dataset_path)
+    config = BenchmarkConfig(
+        dataset_path=dataset_path,
+        policy=ExactPolicy(),
+        provider="different-provider",
+        model="stub-model",
+        seed=17,
+        run_dir=tmp_path / "runs",
+    )
+
+    with pytest.raises(ValueError, match="provider must match policy metadata"):
+        run_benchmark(config)
 
 
 def report_payload(policy):

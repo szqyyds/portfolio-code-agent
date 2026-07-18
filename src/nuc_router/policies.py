@@ -17,6 +17,8 @@ Do not invent tools and do not include fields outside action, reason, answer, to
 
 class DecisionPolicy(Protocol):
     name: str
+    provider: str
+    model: str
 
     def decide(self, task: str, tools: Sequence[ToolProfile]) -> Decision:
         ...
@@ -27,6 +29,12 @@ class NeverCallPolicy:
 
     name = "never_call"
 
+    def __init__(
+        self, provider: str = "builtin", model: str = "never-call"
+    ) -> None:
+        self.provider = provider
+        self.model = model
+
     def decide(self, task: str, tools: Sequence[ToolProfile]) -> Decision:
         del tools
         return Decision(
@@ -34,6 +42,8 @@ class NeverCallPolicy:
             answer=task,
             reason="policy does not allow tool calls",
             exposed_tools=(),
+            provider=self.provider,
+            model=self.model,
         )
 
 
@@ -44,6 +54,8 @@ class PromptGatePolicy:
 
     def __init__(self, model_client: ModelClient) -> None:
         self._model_client = model_client
+        self.provider = model_client.provider
+        self.model = model_client.model
 
     def decide(self, task: str, tools: Sequence[ToolProfile]) -> Decision:
         return _decide_with_model(self._model_client, task, tools)
@@ -56,6 +68,8 @@ class AlwaysCallPolicy:
 
     def __init__(self, model_client: ModelClient) -> None:
         self._model_client = model_client
+        self.provider = model_client.provider
+        self.model = model_client.model
 
     def decide(self, task: str, tools: Sequence[ToolProfile]) -> Decision:
         return _decide_with_model(

@@ -4,7 +4,7 @@ import csv
 import json
 import random
 import re
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
@@ -99,7 +99,6 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
     writer = JsonlTraceWriter(trace_path)
     for case in cases:
         trace = agent.run(case.id, case.query, dataset_id=dataset_id)
-        trace = _fix_trace_metadata(trace, config)
         writer.append(trace)
         traces.append(trace)
 
@@ -163,24 +162,15 @@ def _validate_config(config: BenchmarkConfig) -> None:
         ("provider", config.provider),
         ("model", config.model),
         ("policy", getattr(config.policy, "name", None)),
+        ("policy provider", getattr(config.policy, "provider", None)),
+        ("policy model", getattr(config.policy, "model", None)),
     ):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("{0} must be non-empty text".format(name))
-
-
-def _fix_trace_metadata(trace, config: BenchmarkConfig):
-    decision = replace(
-        trace.decision,
-        provider=config.provider,
-        model=config.model,
-    )
-    return replace(
-        trace,
-        decision=decision,
-        policy=config.policy.name,
-        provider=config.provider,
-        model=config.model,
-    )
+    if config.provider != config.policy.provider:
+        raise ValueError("provider must match policy metadata")
+    if config.model != config.policy.model:
+        raise ValueError("model must match policy metadata")
 
 
 def _dataset_id(path: Path) -> str:

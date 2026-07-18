@@ -64,7 +64,7 @@ def test_metrics_compute_tool_decision_errors():
     assert report.macro_f1 == pytest.approx(7 / 24)
     assert report.unnecessary_call_rate == pytest.approx(0.5)
     assert report.missed_call_rate == pytest.approx(0.5)
-    assert report.tool_hallucination_rate == pytest.approx(0.25)
+    assert report.tool_hallucination_rate == pytest.approx(0.5)
     assert report.tool_selection_accuracy == pytest.approx(0.5)
     assert report.task_success_rate == pytest.approx(0.5)
 
@@ -104,6 +104,37 @@ def test_zero_denominator_metrics_are_zero():
     assert report.missed_call_rate == 0.0
     assert report.tool_selection_accuracy == 0.0
     assert report.task_success_rate == 0.0
+
+
+def test_tool_hallucination_rate_is_zero_without_tool_selection_attempts():
+    case = make_case("direct", Action.DIRECT_ANSWER)
+
+    report = evaluate([case], [make_trace(case, Action.DIRECT_ANSWER)])
+
+    assert report.tool_hallucination_rate == 0.0
+
+
+def test_tool_hallucination_error_counts_as_a_tool_selection_attempt():
+    cases = [
+        make_case("hallucination", Action.DIRECT_ANSWER),
+        make_case("direct", Action.DIRECT_ANSWER),
+    ]
+    hallucination = make_trace(
+        cases[0], Action.CANNOT_ANSWER, success=False
+    )
+    hallucination = replace(
+        hallucination,
+        decision=replace(
+            hallucination.decision, error_code="tool_hallucination"
+        ),
+    )
+
+    report = evaluate(
+        cases,
+        [hallucination, make_trace(cases[1], Action.DIRECT_ANSWER)],
+    )
+
+    assert report.tool_hallucination_rate == 1.0
 
 
 def test_evaluate_rejects_missing_or_unknown_traces():
