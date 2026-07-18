@@ -61,6 +61,19 @@ class MockModelClient:
                 "arguments": {"order_id": match.group(1).upper() if match else ""},
                 "reason": "需要查询订单状态",
             }
+        elif re.search(r"(?:计算|calculate)\s+", task, re.IGNORECASE):
+            match = re.search(
+                r"(?:计算|calculate)\s+([0-9\s+*/().%-]+)",
+                task_text,
+                re.IGNORECASE,
+            )
+            expression = match.group(1).strip().rstrip(".") if match else ""
+            payload = {
+                "action": "tool_call",
+                "tool_name": "calculator",
+                "arguments": {"expression": expression},
+                "reason": "需要执行算术计算",
+            }
         else:
             payload = {"action": "direct_answer", "answer": "这是一个可以直接回答的问题。"}
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

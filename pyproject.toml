@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "portfolio-code-agent"
-version = "2.0.0"
-description = "A safe, auditable local coding agent with plan approval, test-driven repair, tracing, and evaluation."
+name = "nuc-router-lab"
+version = "0.1.0"
+description = "A reproducible research product for tool-use routing."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []
@@ -16,7 +16,7 @@ dev = [
 ]
 
 [project.scripts]
-portfolio = "portfolio_agent.cli:main"
+nuc-router = "nuc_router.cli:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
