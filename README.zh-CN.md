@@ -84,7 +84,7 @@ benchmark 生成 JSONL trace 和 JSON report；compare 生成稳定列顺序的 
 
 | provider/model | 样本数 | 动作准确率 | Macro-F1 | 误调率 | 漏调率 | 工具幻觉率 | 工具选择准确率 | 任务成功率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `mock/mock-router-v1` | 40 | 0.350 | 0.234 | 0.100 | 0.600 | 0.000 | 0.400 | 0.300 |
+| `mock/mock-router-v1` | 40 | 0.350 | 0.234 | 0.100 | 0.600 | 0.000 | 0.400 | 0.350 |
 
 `tool_hallucination_rate` 的分母是尝试工具选择的决策。mock provider 的模型 token 为零，极短本地执行的毫秒延迟也可能取整为零。
 

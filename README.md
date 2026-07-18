@@ -96,7 +96,7 @@ The following values come from the deterministic `mock-router-v1` heuristic on `
 
 | provider/model | samples | action accuracy | Macro-F1 | unnecessary calls | missed calls | tool hallucination | tool selection accuracy | task success |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `mock/mock-router-v1` | 40 | 0.350 | 0.234 | 0.100 | 0.600 | 0.000 | 0.400 | 0.300 |
+| `mock/mock-router-v1` | 40 | 0.350 | 0.234 | 0.100 | 0.600 | 0.000 | 0.400 | 0.350 |
 
 `tool_hallucination_rate` is conditioned on attempted tool selections. Token and latency fields are also recorded; the mock provider reports zero model tokens and these tiny local runs may round millisecond latency to zero.
 
