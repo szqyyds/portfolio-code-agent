@@ -1,5 +1,6 @@
 import pytest
 
+from nuc_router import tools as tool_handlers
 from nuc_router.registry import build_default_registry
 
 
@@ -94,3 +95,24 @@ def test_calculator_rejects_numeric_resource_bounds(expression):
     )
 
     assert result.error_code == "invalid_arguments"
+
+
+def test_calculator_stops_at_first_over_bound_power_result(monkeypatch):
+    expression = "((((((10**12)**12)**12)**12)**12)**12)"
+    real_pow = tool_handlers.operator.pow
+    pow_calls = []
+
+    def bounded_pow(left, right):
+        pow_calls.append((left, right))
+        if len(pow_calls) > 2:
+            raise ValueError("evaluation continued past over-bound result")
+        return real_pow(left, right)
+
+    monkeypatch.setattr(tool_handlers.operator, "pow", bounded_pow)
+
+    result = build_default_registry().execute(
+        "calculator", {"expression": expression}
+    )
+
+    assert result.error_code == "invalid_arguments"
+    assert len(pow_calls) == 2

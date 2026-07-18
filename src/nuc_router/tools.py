@@ -101,7 +101,11 @@ def _evaluate_expression(node: ast.AST) -> object:
             raise ValueError("numeric constant is out of bounds")
         return node.value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPERATORS:
-        return _UNARY_OPERATORS[type(node.op)](_evaluate_expression(node.operand))
+        result = _UNARY_OPERATORS[type(node.op)](
+            _evaluate_expression(node.operand)
+        )
+        _validate_result(result)
+        return result
     if isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPERATORS:
         if isinstance(node.op, ast.Pow):
             exponent = _evaluate_expression(node.right)
@@ -111,10 +115,14 @@ def _evaluate_expression(node: ast.AST) -> object:
                 or abs(exponent) > _MAX_ABS_EXPONENT
             ):
                 raise ValueError("exponent is out of bounds")
-            return operator.pow(_evaluate_expression(node.left), exponent)
-        return _BINARY_OPERATORS[type(node.op)](
+            result = operator.pow(_evaluate_expression(node.left), exponent)
+            _validate_result(result)
+            return result
+        result = _BINARY_OPERATORS[type(node.op)](
             _evaluate_expression(node.left), _evaluate_expression(node.right)
         )
+        _validate_result(result)
+        return result
     raise ValueError("unsupported expression")
 
 
